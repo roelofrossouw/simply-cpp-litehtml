@@ -133,7 +133,7 @@ namespace sc::litehtml {
 
     double html::fitted_width() const { return data_->fitted; }
 
-    void html::draw(sc::canvas &canvas, const sc::transform &placement, const std::optional<rect> &clip) {
+    void html::draw(sc::graphics::canvas &canvas, const sc::transform &placement, const std::optional<rect> &clip) {
         if (placement != sc::transform{}) {
             auto picture = drawing(clip);
             picture.apply(placement);
@@ -155,8 +155,8 @@ namespace sc::litehtml {
         host.target = nullptr;
     }
 
-    sc::drawing html::drawing(const std::optional<rect> &clip) {
-        sc::drawing picture;
+    sc::graphics::drawing html::drawing(const std::optional<rect> &clip) {
+        sc::graphics::drawing picture;
         draw(picture, {}, clip);
         picture.page({width(), height()});
         return picture;

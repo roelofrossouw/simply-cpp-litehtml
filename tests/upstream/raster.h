@@ -1,6 +1,6 @@
 #pragma once
 
-// An sc::drawing drawn into pixels, for the render tests: shapes filled with antialiased coverage
+// An sc::graphics::drawing drawn into pixels, for the render tests: shapes filled with antialiased coverage
 // (exact across a row, 4 rows a pixel), by their fill rule, in colours or linear gradients, through
 // their clips; images placed by their transforms; and text in the Ahem font as the boxes its glyphs
 // are. Other text isn't drawn: where it would be is masked(), to leave out of the comparison (its
@@ -33,7 +33,7 @@ namespace render_test {
         // glyphs (a little wider, a pixel or two taller).
         [[nodiscard]] const std::vector<sc::rect> &masked() const { return masked_; }
 
-        void draw(const sc::drawing &picture) {
+        void draw(const sc::graphics::drawing &picture) {
             for (const auto &item: picture.items()) std::visit([&](const auto &each) { draw(each); }, item);
         }
 
@@ -66,7 +66,7 @@ namespace render_test {
         unsupported unsupported_ = unsupported::none;
         std::vector<sc::rect> masked_;
 
-        void mask(const sc::label &item) {
+        void mask(const sc::graphics::label &item) {
             const sc::rect box = item.bounds();
             const double wider = 0.1 * box.width() + 3;
             masked_.push_back({box.left() - wider, box.top() - 2, box.width() + 2 * wider, box.height() + 4});
@@ -86,7 +86,7 @@ namespace render_test {
             return out;
         }
 
-        [[nodiscard]] coverage cover(const std::vector<edge> &edges, const sc::fill_rule rule) const {
+        [[nodiscard]] coverage cover(const std::vector<edge> &edges, const sc::graphics::fill_rule rule) const {
             coverage out;
             if (edges.empty()) return out;
             double top = edges[0].y0, bottom = top, left = edges[0].x0, right = left;
@@ -116,7 +116,7 @@ namespace render_test {
                     int winding = 0;
                     for (std::size_t i = 0; i + 1 < crossings.size(); ++i) {
                         winding += crossings[i].second;
-                        const bool inside = rule == sc::fill_rule::even_odd ? (winding % 2) != 0 : winding != 0;
+                        const bool inside = rule == sc::graphics::fill_rule::even_odd ? (winding % 2) != 0 : winding != 0;
                         if (!inside) continue;
                         const double from = std::max(crossings[i].first, static_cast<double>(out.left));
                         const double to = std::min(crossings[i + 1].first, static_cast<double>(out.left + out.width));
@@ -131,7 +131,7 @@ namespace render_test {
 
         [[nodiscard]] std::optional<coverage> clip_of(const std::optional<sc::path> &clip) const {
             if (!clip) return std::nullopt;
-            return cover(edges_of(*clip), sc::fill_rule::nonzero);
+            return cover(edges_of(*clip), sc::graphics::fill_rule::nonzero);
         }
 
         void blend(const int x, const int y, const sc::color &colour, const float amount) {
@@ -143,7 +143,7 @@ namespace render_test {
             p[2] = p[2] * (1 - alpha) + static_cast<float>(colour.blue()) * alpha;
         }
 
-        void paint(const coverage &shape, const sc::fill &fill, const std::optional<coverage> &clip) {
+        void paint(const coverage &shape, const sc::graphics::fill &fill, const std::optional<coverage> &clip) {
             for (int y = shape.top; y < shape.top + shape.height; ++y)
                 for (int x = shape.left; x < shape.left + shape.width; ++x) {
                     float amount = shape.at(x, y);
@@ -178,18 +178,18 @@ namespace render_test {
             return out;
         }
 
-        void draw(const sc::drawable &item) {
+        void draw(const sc::graphics::drawable &item) {
             const auto clip = clip_of(item.clip);
             const sc::path shape = to_path(item.shape);
             if (item.appearance.fill().visible()) paint(cover(edges_of(shape), item.appearance.fill().rule()), item.appearance.fill(), clip);
             if (item.appearance.stroke().visible())
-                paint(cover(edges_of(outline_of(shape, item.appearance.stroke().width())), sc::fill_rule::nonzero), sc::fill{item.appearance.stroke().colour()}, clip);
+                paint(cover(edges_of(outline_of(shape, item.appearance.stroke().width())), sc::graphics::fill_rule::nonzero), sc::graphics::fill{item.appearance.stroke().colour()}, clip);
         }
 
         // Ahem's glyphs: most are a box an em square from its ascent (0.8 em above the baseline)
         // to its descent (0.2 em below); 'p' only the part below the baseline, 'É' only the part
         // above; the spaces nothing.
-        void draw(const sc::label &item) {
+        void draw(const sc::graphics::label &item) {
             const auto &text = item.text;
             const bool blank = std::ranges::all_of(text.content, [](const char c) { return c == ' ' || c == '\t' || c == '\n'; });
             std::string family = text.font.family;
@@ -225,11 +225,11 @@ namespace render_test {
                 }
                 x += advance;
             }
-            paint(cover(edges_of(boxes), sc::fill_rule::nonzero), item.fill, clip_of(item.clip));
+            paint(cover(edges_of(boxes), sc::graphics::fill_rule::nonzero), item.fill, clip_of(item.clip));
         }
 
-        void draw(const sc::figure &item) {
-            const auto decoded = item.bitmap.type() == sc::bitmap::format::png ? decode_png(item.bitmap.bytes()) : std::nullopt;
+        void draw(const sc::graphics::figure &item) {
+            const auto decoded = item.bitmap.type() == sc::graphics::bitmap::format::png ? decode_png(item.bitmap.bytes()) : std::nullopt;
             if (!decoded) {
                 unsupported_ = unsupported::image;
                 return;

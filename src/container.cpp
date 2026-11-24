@@ -3,7 +3,7 @@
 #include <sc/core/base64.h>
 #include <sc/core/core.h>
 #include <sc/graphics/paint.h>
-#include <sc/core/path.h>
+#include <sc/geometry/path.h>
 #include <sc/qrencode/qrencode.h>
 
 #include <algorithm>
@@ -134,7 +134,7 @@ namespace sc::litehtml::detail {
                     if (generic.empty()) generic = "sans-serif";
                     continue;
                 }
-                if (sc::font{name}.available()) return name;
+                if (sc::graphics::font{name}.available()) return name;
             }
             return generic.empty() ? fallback : generic;
         }
@@ -152,7 +152,7 @@ namespace sc::litehtml::detail {
                 {"nimbus mono ps", "Courier"}, {"monospace", "Courier"}, {"ui-monospace", "Courier"}};
             for (const auto &[name, lower]: families(list)) {
                 if (const auto found = builtin.find(lower); found != builtin.end()) return found->second;
-                if (sc::font{name}.available()) return name;
+                if (sc::graphics::font{name}.available()) return name;
             }
             return "Helvetica";
         }
@@ -160,7 +160,7 @@ namespace sc::litehtml::detail {
         // Pushes and pops a canvas clip around what's drawn while it lives.
         class clip_scope {
         public:
-            clip_scope(sc::canvas &canvas, const path &shape) : canvas_(canvas), on_(!shape.empty()) {
+            clip_scope(sc::graphics::canvas &canvas, const path &shape) : canvas_(canvas), on_(!shape.empty()) {
                 if (on_) canvas_.push_clip(shape);
             }
 
@@ -172,7 +172,7 @@ namespace sc::litehtml::detail {
             clip_scope &operator=(const clip_scope &) = delete;
 
         private:
-            sc::canvas &canvas_;
+            sc::graphics::canvas &canvas_;
             bool on_;
         };
 
@@ -225,7 +225,7 @@ namespace sc::litehtml::detail {
             return head.starts_with("<svg") || ((head.starts_with("<?xml") || head.starts_with("<!")) && head.find("<svg") != std::string_view::npos);
         }
 
-        void draw_picture(sc::canvas &canvas, const picture &image, const rect &at) {
+        void draw_picture(sc::graphics::canvas &canvas, const picture &image, const rect &at) {
             if (image.raster) canvas.draw(*image.raster, at);
             else canvas.draw(*image.vector, at);
         }
@@ -289,7 +289,7 @@ namespace sc::litehtml::detail {
         }
         if (data.empty()) throw std::invalid_argument("no data to encode");
         const auto code = data.find('\0') == std::string::npos ? sc::qrencode::code{data, level} : sc::qrencode::code::binary(data, level);
-        auto drawing = sc::drawing::from_svg(code.svg(std::nullopt, margin));
+        auto drawing = sc::graphics::drawing::from_svg(code.svg(std::nullopt, margin));
         const double side = 4.0 * (code.size() + 2 * margin);
         return picture{std::nullopt, std::move(drawing), sc::size{side, side}};
     }
@@ -321,8 +321,8 @@ namespace sc::litehtml::detail {
     ::litehtml::uint_ptr container::create_font(const ::litehtml::font_description &description, const ::litehtml::document *, ::litehtml::font_metrics *metrics) {
         font_entry entry;
         const auto family = settings_.builtin_fonts ? builtin_family_of(description.family) : family_of(description.family, settings_.font.family);
-        entry.font = sc::font{family, description.size, description.weight, description.style == ::litehtml::font_style_italic};
-        if (settings_.builtin_fonts) entry.standard = sc::standard_font::of(entry.font);
+        entry.font = sc::graphics::font{family, description.size, description.weight, description.style == ::litehtml::font_style_italic};
+        if (settings_.builtin_fonts) entry.standard = sc::graphics::standard_font::of(entry.font);
         entry.decoration = description.decoration_line;
         entry.decoration_colour = description.decoration_color;
         const auto &font = entry.font;
@@ -365,7 +365,7 @@ namespace sc::litehtml::detail {
             const std::size_t length = first < 0x80 ? 1 : (first >> 5) == 6 ? 2 : (first >> 4) == 14 ? 3 : (first >> 3) == 30 ? 4 : 1;
             char32_t code = length == 1 ? first : first & (0x7F >> length);
             for (std::size_t k = 1; k < length && i + k < text.size(); ++k) code = (code << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
-            if (sc::standard_font::encode(code)) width += entry.standard->width(text.substr(i, length), entry.font.size);
+            if (sc::graphics::standard_font::encode(code)) width += entry.standard->width(text.substr(i, length), entry.font.size);
             else other.append(text.substr(i, length));
             i += length;
         }
@@ -391,13 +391,13 @@ namespace sc::litehtml::detail {
         auto &canvas = canvas_of(hdc);
         const auto &entry = *fonts_[font - 1];
         const double baseline = value(pos.y + pos.height) - entry.descent;
-        canvas.draw(sc::text{text, {pos.x, baseline}, entry.font}, colour_of(colour));
+        canvas.draw(sc::graphics::text{text, {pos.x, baseline}, entry.font}, colour_of(colour));
         if (entry.decoration == ::litehtml::text_decoration_line_none) return;
         const double thickness = std::max(1.0, entry.font.size / 14);
         const double width = text_width(text, font);
         const auto line_colour = entry.decoration_colour == ::litehtml::web_color::current_color ? colour : entry.decoration_colour;
         const auto line_at = [&](const double middle) {
-            canvas.draw(rect{pos.x, middle - thickness / 2, width, thickness}, sc::appearance::filled(colour_of(line_colour)));
+            canvas.draw(rect{pos.x, middle - thickness / 2, width, thickness}, sc::graphics::appearance::filled(colour_of(line_colour)));
         };
         if (entry.decoration & ::litehtml::text_decoration_line_underline) line_at(baseline + std::max(thickness, entry.descent / 2));
         if (entry.decoration & ::litehtml::text_decoration_line_line_through) line_at(baseline - entry.x_height / 2);
@@ -445,11 +445,11 @@ namespace sc::litehtml::detail {
         const auto bytes = settings_.fetch(url);
         if (!bytes || bytes->empty()) return;
         try {
-            if (sc::bitmap::recognised(*bytes)) {
-                sc::bitmap raster{*bytes};
+            if (sc::graphics::bitmap::recognised(*bytes)) {
+                sc::graphics::bitmap raster{*bytes};
                 slot = picture{raster, std::nullopt, raster.size()};
             } else if (is_svg(*bytes)) {
-                auto vector = sc::drawing::from_svg(*bytes);
+                auto vector = sc::graphics::drawing::from_svg(*bytes);
                 const auto page = vector.page().area() > 0 ? vector.page() : sc::size{vector.bounds().right(), vector.bounds().bottom()};
                 slot = picture{std::nullopt, std::move(vector), page};
             }
@@ -486,9 +486,9 @@ namespace sc::litehtml::detail {
         const auto colour = colour_of(marker.color);
         const sc::circle dot{box.center(), std::min(box.width(), box.height()) / 2};
         switch (marker.marker_type) {
-            case ::litehtml::list_style_type_disc: canvas.draw(dot, sc::appearance::filled(colour)); break;
-            case ::litehtml::list_style_type_circle: canvas.draw(dot, sc::stroke{colour, 1}); break;
-            case ::litehtml::list_style_type_square: canvas.draw(box, sc::appearance::filled(colour)); break;
+            case ::litehtml::list_style_type_disc: canvas.draw(dot, sc::graphics::appearance::filled(colour)); break;
+            case ::litehtml::list_style_type_circle: canvas.draw(dot, sc::graphics::stroke{colour, 1}); break;
+            case ::litehtml::list_style_type_square: canvas.draw(box, sc::graphics::appearance::filled(colour)); break;
             default: break; // numbers and letters are text litehtml draws itself
         }
     }
@@ -500,11 +500,11 @@ namespace sc::litehtml::detail {
         const radii corners = radii_of(layer.border_radius);
         const rect visible = visible_of(layer);
         if (!rounded(corners) || inside(rect_of(layer.border_box), visible)) {
-            canvas.draw(box_path(rounded(corners) ? rect_of(layer.border_box) : visible, corners), sc::appearance::filled(colour_of(colour)));
+            canvas.draw(box_path(rounded(corners) ? rect_of(layer.border_box) : visible, corners), sc::graphics::appearance::filled(colour_of(colour)));
             return;
         }
         clip_scope clip{canvas, rect_path(visible)};
-        canvas.draw(box_path(rect_of(layer.border_box), corners), sc::appearance::filled(colour_of(colour)));
+        canvas.draw(box_path(rect_of(layer.border_box), corners), sc::graphics::appearance::filled(colour_of(colour)));
     }
 
     void container::draw_linear_gradient(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,
@@ -514,25 +514,25 @@ namespace sc::litehtml::detail {
         const radii corners = radii_of(layer.border_radius);
         const rect visible = visible_of(layer);
         clip_scope clip{canvas, rounded(corners) ? box_path(rect_of(layer.border_box), corners) : path{}};
-        std::vector<sc::linear_gradient::stop> stops;
+        std::vector<sc::graphics::linear_gradient::stop> stops;
         for (const auto &point: gradient.color_points) stops.push_back({point.offset, colour_of(point.color)});
         // The gradient is placed for the origin box's tile; each other tile has it moved along, and
         // is cut to where the background shows.
         for (const auto &tile: tiles(layer)) {
             const double dx = tile.left() - value(layer.origin_box.x), dy = tile.top() - value(layer.origin_box.y);
-            const sc::linear_gradient paint{{gradient.start.x + dx, gradient.start.y + dy}, {gradient.end.x + dx, gradient.end.y + dy}, stops};
-            canvas.draw(rect_path(tile.intersect(visible)), sc::appearance::filled(paint));
+            const sc::graphics::linear_gradient paint{{gradient.start.x + dx, gradient.start.y + dy}, {gradient.end.x + dx, gradient.end.y + dy}, stops};
+            canvas.draw(rect_path(tile.intersect(visible)), sc::graphics::appearance::filled(paint));
         }
     }
 
     namespace {
-        // A gradient sc::canvas can't draw yet, as the colour halfway through it.
+        // A gradient sc::graphics::canvas can't draw yet, as the colour halfway through it.
         // TODO: radial and conic gradients.
         ::litehtml::web_color middle_colour(const ::litehtml::background_layer::gradient_base &gradient) {
             if (gradient.color_points.empty()) return {0, 0, 0, 0};
-            std::vector<sc::linear_gradient::stop> stops;
+            std::vector<sc::graphics::linear_gradient::stop> stops;
             for (const auto &point: gradient.color_points) stops.push_back({point.offset, colour_of(point.color)});
-            const auto middle = sc::linear_gradient{{0, 0}, {1, 0}, stops}.colour_at(0.5);
+            const auto middle = sc::graphics::linear_gradient{{0, 0}, {1, 0}, stops}.colour_at(0.5);
             return {static_cast<::litehtml::byte>(middle.red() * 255), static_cast<::litehtml::byte>(middle.green() * 255),
                     static_cast<::litehtml::byte>(middle.blue() * 255), static_cast<::litehtml::byte>(middle.alpha() * 255)};
         }
@@ -588,7 +588,7 @@ namespace sc::litehtml::detail {
         }
 
         // Dots or dashes along one side, as squares or bars of its width, clipped to its band.
-        void dashes(sc::canvas &canvas, const rect &box, const std::array<double, 4> &widths, const int side, const ::litehtml::border &border) {
+        void dashes(sc::graphics::canvas &canvas, const rect &box, const std::array<double, 4> &widths, const int side, const ::litehtml::border &border) {
             const double w = border.width;
             const bool dotted = border.style == ::litehtml::border_style_dotted;
             const double on = dotted ? w : 3 * w, period = dotted ? 2 * w : 4 * w;
@@ -606,7 +606,7 @@ namespace sc::litehtml::detail {
                     default: marks.push_back(rect{box.left() + along, box.bottom() - w, on, w}); break;
                 }
             }
-            canvas.draw(marks, sc::appearance::filled(colour_of(border.color)));
+            canvas.draw(marks, sc::graphics::appearance::filled(colour_of(border.color)));
         }
     }
 
@@ -631,7 +631,7 @@ namespace sc::litehtml::detail {
                            first->style == ::litehtml::border_style_ridge;
         const bool doubled = first->style == ::litehtml::border_style_double;
         if (uniform && (solid || doubled)) {
-            const auto fill = sc::appearance::filled(colour_of(first->color));
+            const auto fill = sc::graphics::appearance::filled(colour_of(first->color));
             if (doubled) {
                 canvas.draw(ring(box, corners, widths, 0, 1.0 / 3), fill);
                 canvas.draw(ring(box, corners, widths, 2.0 / 3, 1), fill);
@@ -655,11 +655,11 @@ namespace sc::litehtml::detail {
                     break;
                 }
                 case ::litehtml::border_style_double:
-                    canvas.draw(side_band(box, widths, i, 0, 1.0 / 3), sc::appearance::filled(colour_of(side.color)));
-                    canvas.draw(side_band(box, widths, i, 2.0 / 3, 1), sc::appearance::filled(colour_of(side.color)));
+                    canvas.draw(side_band(box, widths, i, 0, 1.0 / 3), sc::graphics::appearance::filled(colour_of(side.color)));
+                    canvas.draw(side_band(box, widths, i, 2.0 / 3, 1), sc::graphics::appearance::filled(colour_of(side.color)));
                     break;
                 default: // solid; groove and ridge drawn so too (TODO: their two tones)
-                    canvas.draw(side_band(box, widths, i, 0, 1), sc::appearance::filled(side_colour(side, i)));
+                    canvas.draw(side_band(box, widths, i, 0, 1), sc::graphics::appearance::filled(side_colour(side, i)));
                     break;
             }
         }

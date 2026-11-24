@@ -112,7 +112,7 @@ namespace {
         sc::litehtml::html::options settings;
         settings.base_url = page.string();
         settings.media = "screen";
-        settings.font = sc::font{"serif", 16};
+        settings.font = sc::graphics::font{"serif", 16};
         settings.viewport_height = 600;
         sc::litehtml::html document{read(page), settings};
         document.layout(800);

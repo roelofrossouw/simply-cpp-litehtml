@@ -1,9 +1,9 @@
 # simply-cpp-litehtml
 
 HTML and CSS laid out by [litehtml](https://github.com/litehtml/litehtml) and
-drawn on any `sc::canvas` from
+drawn on any `sc::graphics::canvas` from
 [sc-graphics](https://github.com/roelofrossouw/simply-cpp-graphics): an
-`sc::pdflite::writer`, an `sc::image`, an `sc::drawing` (and so SVG).
+`sc::pdflite::writer`, an `sc::image::picture`, an `sc::graphics::drawing` (and so SVG).
 [sc-html2pdf](https://github.com/roelofrossouw/simply-cpp-html2pdf) builds on
 it to write HTML as pages of a PDF.
 
@@ -37,7 +37,7 @@ sc::litehtml::html page{"<h1>Invoice</h1><p>Due in <b>30</b> days.</p>", setting
 
 page.layout(800);                                         // 800 CSS px wide; returns the height
 page.draw(pdf, sc::transform::scale(0.75));               // px to points, on any canvas
-const sc::drawing picture = page.drawing();               // or as data: measure it, save it as SVG
+const sc::graphics::drawing picture = page.drawing();               // or as data: measure it, save it as SVG
 
 for (const auto &link: page.select("a[href]"))            // CSS selectors, lists too ("h1, h2")
     std::cout << link.attribute("href").value_or("") << " at " << link.box() << '\n';
@@ -45,7 +45,7 @@ for (const auto &link: page.select("a[href]"))            // CSS selectors, list
 
 Lengths are CSS pixels, 96 to the inch (a point is 4/3 of one), from the
 document's top-left corner, y down. Fonts are found and measured through
-`sc::font` (fontconfig), as sc-pdflite and sc-mupdf draw them; a CSS font list
+`sc::graphics::font` (fontconfig), as sc-pdflite and sc-mupdf draw them; a CSS font list
 takes its first installed family, else its generic one. Stylesheets
 (`<link>`, `@import`) and images come through `options.fetch`, by default from
 data: URIs, local files and http(s) (sc-core's `sc::http::client`). Documents given the
@@ -68,7 +68,7 @@ What's drawn: text with its weight, style and decoration (underline, overline,
 line-through), backgrounds (colours, linear gradients, images, repeated as CSS
 says), borders (solid, double, dashed, dotted, inset and outset; rounded
 corners), list markers, and clips (`overflow: hidden`, rounded too). Images
-are PNG, JPEG (`sc::bitmap`) or SVG (drawn as shapes, staying vector). Not yet:
+are PNG, JPEG (`sc::graphics::bitmap`) or SVG (drawn as shapes, staying vector). Not yet:
 radial and conic gradients (drawn in their middle colour), groove and ridge
 borders' two tones. Characters a font lacks come from a face that has them,
 and emoji are drawn in colour (sc-graphics 5.4.0).

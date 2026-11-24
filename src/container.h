@@ -1,6 +1,6 @@
 #pragma once
 
-// litehtml's document_container on an sc::canvas: fonts through sc::font, text, backgrounds (colours,
+// litehtml's document_container on an sc::graphics::canvas: fonts through sc::graphics::font, text, backgrounds (colours,
 // linear gradients, images), borders, list markers and clips as canvas calls. Not installed.
 
 #include <sc/litehtml/html.h>
@@ -22,8 +22,8 @@ namespace sc::litehtml::detail {
 
     // An image a document uses: a PNG or JPEG, or an SVG read as a drawing; its size in px.
     struct picture {
-        std::optional<sc::bitmap> raster;
-        std::optional<sc::drawing> vector;
+        std::optional<sc::graphics::bitmap> raster;
+        std::optional<sc::graphics::drawing> vector;
         sc::size size;
     };
 
@@ -39,7 +39,7 @@ namespace sc::litehtml::detail {
         explicit container(html::options settings);
 
         // The canvas draw() paints on, while it does.
-        sc::canvas *target = nullptr;
+        sc::graphics::canvas *target = nullptr;
         double layout_width = 0;
         std::string caption;
 
@@ -118,8 +118,8 @@ namespace sc::litehtml::detail {
 
     private:
         struct font_entry {
-            sc::font font;
-            std::optional<sc::standard_font> standard; // with builtin_fonts: the built-in font it is
+            sc::graphics::font font;
+            std::optional<sc::graphics::standard_font> standard; // with builtin_fonts: the built-in font it is
             int decoration = 0; // ::litehtml::text_decoration_line flags
             ::litehtml::web_color decoration_colour;
             double ascent = 0, descent = 0, x_height = 0;
@@ -139,6 +139,6 @@ namespace sc::litehtml::detail {
 
         [[nodiscard]] static double standard_width(const font_entry &entry, std::string_view text);
 
-        [[nodiscard]] static sc::canvas &canvas_of(::litehtml::uint_ptr hdc) { return *reinterpret_cast<sc::canvas *>(hdc); }
+        [[nodiscard]] static sc::graphics::canvas &canvas_of(::litehtml::uint_ptr hdc) { return *reinterpret_cast<sc::graphics::canvas *>(hdc); }
     };
 }

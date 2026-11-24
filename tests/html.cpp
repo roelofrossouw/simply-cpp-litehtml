@@ -1,4 +1,4 @@
-// sc::litehtml::html: layout, what it draws (recorded on an sc::drawing), elements found by selector,
+// sc::litehtml::html: layout, what it draws (recorded on an sc::graphics::drawing), elements found by selector,
 // images from data: URIs, and how URLs resolve.
 #include <sc/litehtml/html.h>
 
@@ -20,13 +20,13 @@ namespace {
     const std::string png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEUlEQVR4nGP4z8DAgMAgyAAAO9gF+4ea2nQAAAAASUVORK5CYII=";
 
     template<typename Item>
-    std::size_t count(const sc::drawing &picture) {
+    std::size_t count(const sc::graphics::drawing &picture) {
         return static_cast<std::size_t>(std::ranges::count_if(picture.items(), [](const auto &item) { return std::holds_alternative<Item>(item); }));
     }
 
-    bool has_text(const sc::drawing &picture, const std::string &word) {
+    bool has_text(const sc::graphics::drawing &picture, const std::string &word) {
         return std::ranges::any_of(picture.items(), [&](const auto &item) {
-            const auto *text = std::get_if<sc::label>(&item);
+            const auto *text = std::get_if<sc::graphics::label>(&item);
             return text && text->text.content == word;
         });
     }
@@ -52,11 +52,11 @@ int main() {
         CHECK(has_text(picture, "Bold"));
         CHECK(has_text(picture, "words"));
         const auto bold = std::ranges::find_if(picture.items(), [](const auto &item) {
-            const auto *text = std::get_if<sc::label>(&item);
+            const auto *text = std::get_if<sc::graphics::label>(&item);
             return text && text->text.content == "Bold";
         });
-        CHECK_EQ(std::get<sc::label>(*bold).text.font.weight, 700);
-        CHECK_LT(std::size_t{1}, count<sc::drawable>(picture)); // the background and the border
+        CHECK_EQ(std::get<sc::graphics::label>(*bold).text.font.weight, 700);
+        CHECK_LT(std::size_t{1}, count<sc::graphics::drawable>(picture)); // the background and the border
         CHECK_EQ(picture.page(), (sc::size{page.width(), page.height()}));
     }
 
@@ -88,7 +88,7 @@ int main() {
         sc::litehtml::html page{"<img src='" + png + "'><img src='" + png + "' width='30' height='20'><img src='missing.png'>"};
         page.layout(300);
         const auto picture = page.drawing();
-        CHECK_EQ(count<sc::figure>(picture), std::size_t{2});
+        CHECK_EQ(count<sc::graphics::figure>(picture), std::size_t{2});
         const auto images = page.select("img");
         CHECK_EQ(images[0].box().width(), 3.0);
         CHECK_EQ(images[1].box().width(), 30.0);
@@ -128,7 +128,7 @@ int main() {
             page.layout(300);
             const auto picture = page.drawing();
             for (const auto &item: picture.items())
-                if (const auto *shown = std::get_if<sc::figure>(&item)) return shown->bitmap;
+                if (const auto *shown = std::get_if<sc::graphics::figure>(&item)) return shown->bitmap;
             throw std::runtime_error("no image drawn");
         };
         const auto alone = first_bitmap(sc::litehtml::html{"<img src='" + png + "'>", settings});
@@ -152,7 +152,7 @@ int main() {
         };
         sc::litehtml::html page{"<img src='" + file.string() + "'><img src='/no/such/logo.png'>", settings};
         page.layout(300);
-        CHECK_EQ(count<sc::figure>(page.drawing()), std::size_t{1}); // the missing one stays a web path
+        CHECK_EQ(count<sc::graphics::figure>(page.drawing()), std::size_t{1}); // the missing one stays a web path
         CHECK_EQ(page.select("img")[0].box().width(), 3.0);
         std::filesystem::remove(file);
     }
@@ -163,7 +163,7 @@ int main() {
         sc::litehtml::html page{"<img src='data:image/svg+xml;base64," + sc::base64::encode(svg) + "'>"};
         page.layout(300);
         CHECK_EQ(page.select("img")[0].box().width(), 40.0);
-        CHECK_LT(std::size_t{0}, count<sc::drawable>(page.drawing()));
+        CHECK_LT(std::size_t{0}, count<sc::graphics::drawable>(page.drawing()));
     }
 
     SECTION("qr: images: a QR code from the URI's data, drawn as shapes, shaped as a data: URI");
@@ -174,8 +174,8 @@ int main() {
         sc::litehtml::html page{"<img src='qr:,https%3A%2F%2Fexample.com%2Finvoice%2F123'>"};
         page.layout(600);
         CHECK_EQ(page.select("img")[0].box().width(), 4.0 * (modules + 8));
-        CHECK_LT(std::size_t{0}, count<sc::drawable>(page.drawing())); // shapes, not a bitmap
-        CHECK_EQ(count<sc::figure>(page.drawing()), std::size_t{0});
+        CHECK_LT(std::size_t{0}, count<sc::graphics::drawable>(page.drawing())); // shapes, not a bitmap
+        CHECK_EQ(count<sc::graphics::figure>(page.drawing()), std::size_t{0});
         // Base64, settings, the size CSS gives it, no comma at all; and a custom fetch doesn't stop it.
         sc::litehtml::html::options offline;
         offline.fetch = [](const std::string &) -> std::optional<std::string> { return std::nullopt; };
@@ -214,7 +214,7 @@ int main() {
         page.layout(400);
         const auto picture = page.drawing();
         for (const auto &item: picture.items()) {
-            if (const auto *text = std::get_if<sc::label>(&item)) {
+            if (const auto *text = std::get_if<sc::graphics::label>(&item)) {
                 if (text->text.content == "Big") CHECK_EQ(text->text.font.size, 30.0);
                 if (text->text.content == "Light") CHECK_EQ(text->text.font.weight, 300);
             }
@@ -228,7 +228,7 @@ int main() {
         double words = 0, cell = 0;
         const auto picture = page.drawing(); // kept: items() refers into it
         for (const auto &item: picture.items())
-            if (const auto *text = std::get_if<sc::label>(&item)) (text->text.content == "Cell" ? cell : words) = text->text.font.size;
+            if (const auto *text = std::get_if<sc::graphics::label>(&item)) (text->text.content == "Cell" ? cell : words) = text->text.font.size;
         CHECK_LT(0.0, words);
         CHECK_EQ(cell, words);
     }
@@ -244,7 +244,7 @@ int main() {
         const auto picture = page.drawing();
         std::map<std::string, std::string> families;
         for (const auto &item: picture.items())
-            if (const auto *text = std::get_if<sc::label>(&item)) families[text->text.content] = text->text.font.family;
+            if (const auto *text = std::get_if<sc::graphics::label>(&item)) families[text->text.content] = text->text.font.family;
         CHECK_EQ(families["Sans"], std::string{"Helvetica"});
         CHECK_EQ(families["Serif"], std::string{"Times"});
         CHECK_EQ(families["Mono"], std::string{"Courier"});
@@ -263,8 +263,8 @@ int main() {
         std::vector<sc::point> words;
         std::vector<sc::rect> backgrounds;
         for (const auto &item: picture.items()) {
-            if (const auto *text = std::get_if<sc::label>(&item); text && text->text.content == "moved") words.push_back(text->text.position);
-            if (const auto *box = std::get_if<sc::drawable>(&item)) backgrounds.push_back(box->bounds());
+            if (const auto *text = std::get_if<sc::graphics::label>(&item); text && text->text.content == "moved") words.push_back(text->text.position);
+            if (const auto *box = std::get_if<sc::graphics::drawable>(&item)) backgrounds.push_back(box->bounds());
         }
         CHECK_EQ(words.size(), std::size_t{2});
         CHECK_EQ(backgrounds.size(), std::size_t{2});
@@ -284,7 +284,7 @@ int main() {
     {
         sc::litehtml::html page{"<div style='width: 100px; height: 40px; background: black'></div>"};
         page.layout(200);
-        sc::drawing points;
+        sc::graphics::drawing points;
         page.draw(points, sc::transform::scale(0.75));
         const auto box = points.bounds();
         CHECK_LT(std::abs(box.width() - 75), 0.01);

@@ -3,8 +3,8 @@
 #include <sc/graphics/canvas.h>
 #include <sc/graphics/drawing.h>
 #include <sc/graphics/font.h>
-#include <sc/core/rect.h>
-#include <sc/core/transform.h>
+#include <sc/geometry/rect.h>
+#include <sc/geometry/transform.h>
 
 #include <functional>
 #include <memory>
@@ -51,14 +51,14 @@ namespace sc::litehtml {
         /// is read from there, even with an http(s) base.
         std::string base_url;
         /// The font for text that names none (its size in px; 16 as in browsers).
-        sc::font font{"sans-serif", 16};
+        sc::graphics::font font{"sans-serif", 16};
         /// "print" (the default) or "screen", for @media rules.
         std::string media = "print";
         /// The viewport's height in px: what position: fixed, vh and the initial containing block's
         /// percentages see, and @media's height. Without it, the layout width and an A-series page's
         /// proportions (1.414 times as high).
         std::optional<double> viewport_height;
-        /// Text in PDF's built-in fonts, measured with Adobe's metrics for them (sc::standard_font):
+        /// Text in PDF's built-in fonts, measured with Adobe's metrics for them (sc::graphics::standard_font):
         /// CSS families map to Helvetica (Arial, sans-serif and the like), Times (Times New Roman,
         /// serif) or Courier (Courier New, monospace); another family stays itself when it's
         /// installed. Draw on an sc::pdflite::writer with builtin_fonts(true), which writes them unembedded.
@@ -69,10 +69,10 @@ namespace sc::litehtml {
         std::optional<image_cache> images;
     };
 
-    /// An HTML document with its CSS, laid out to a width and drawn on any sc::canvas: an sc::pdflite::writer,
-    /// an sc::image, an sc::drawing (and so SVG). Lengths are CSS pixels (96 to the inch; a point
+    /// An HTML document with its CSS, laid out to a width and drawn on any sc::graphics::canvas: an sc::pdflite::writer,
+    /// an sc::image::picture, an sc::graphics::drawing (and so SVG). Lengths are CSS pixels (96 to the inch; a point
     /// is 4/3 of one), from the document's top-left corner, y down. Fonts are found and measured
-    /// through sc::font (fontconfig), as sc-pdflite and sc-mupdf draw them.
+    /// through sc::graphics::font (fontconfig), as sc-pdflite and sc-mupdf draw them.
     ///
     ///     sc::litehtml::html page{"<h1>Invoice</h1><p>Due in <b>30</b> days.</p>"};
     ///     page.layout(800);                                  // 800 px wide; height() is now known
@@ -124,10 +124,10 @@ namespace sc::litehtml {
         /// Draws it, at its own coordinates or through placement (scaling px to the canvas's units,
         /// moving it on the page). clip, in the document's coordinates, leaves out what's wholly
         /// outside it. Lays it out 800 px wide first when it hasn't been.
-        void draw(sc::canvas &canvas, const sc::transform &placement = {}, const std::optional<rect> &clip = {});
+        void draw(sc::graphics::canvas &canvas, const sc::transform &placement = {}, const std::optional<rect> &clip = {});
 
-        /// What draw() would draw, as an sc::drawing in the document's coordinates.
-        [[nodiscard]] sc::drawing drawing(const std::optional<rect> &clip = {});
+        /// What draw() would draw, as an sc::graphics::drawing in the document's coordinates.
+        [[nodiscard]] sc::graphics::drawing drawing(const std::optional<rect> &clip = {});
 
         /// The elements matching a CSS selector ("a[href]", "h1, h2", "#total"), in document order.
         [[nodiscard]] std::vector<element> select(std::string_view selector) const;

@@ -1,4 +1,4 @@
-// Lays out HTML with sc::litehtml::html (litehtml), draws it on an sc::drawing and saves that as SVG,
+// Lays out HTML with sc::litehtml::html (litehtml), draws it on an sc::graphics::drawing and saves that as SVG,
 // then shows what it found by selector. With no FILE it lays out a small page of its own; --help
 // lists the options.
 
