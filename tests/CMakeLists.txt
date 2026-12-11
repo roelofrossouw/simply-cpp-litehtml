@@ -3,6 +3,8 @@
 set(SC_TEST_LINK_LIBRARIES sc-litehtml)
 
 add_sc_test(html LABELS unit)
+# sc-webframe's charts as their PHP writes them (Chart\LineChart, BarChart, Area(), Heatmap): inline <svg>.
+target_compile_definitions(test-html PRIVATE SC_TEST_CHARTS="${CMAKE_CURRENT_SOURCE_DIR}/charts")
 
 # litehtml's own render tests, drawn by sc-litehtml (upstream.cpp): litehtml-tests at the commit our
 # litehtml pins (third_party/litehtml/CMakeLists.txt), downloaded once into ~/.cache/simply-cpp.

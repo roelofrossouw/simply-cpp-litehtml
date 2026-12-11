@@ -1,5 +1,8 @@
 #include "container.h"
 
+#include <litehtml/el_image.h>
+#include <litehtml/render_item.h>
+
 #include <sc/core/base64.h>
 #include <sc/core/core.h>
 #include <sc/graphics/paint.h>
@@ -11,6 +14,8 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <stdexcept>
@@ -707,8 +712,90 @@ namespace sc::litehtml::detail {
         viewport = {0, 0, px(layout_width), px(viewport_height())};
     }
 
-    ::litehtml::element::ptr container::create_element(const char *, const ::litehtml::string_map &, const std::shared_ptr<::litehtml::document> &) {
-        return nullptr; // litehtml's own elements
+    namespace {
+        // An inline <svg>, emptied by take_svg(): a replaced element, as an <img> is, drawn from the
+        // SVG taken out of the HTML. It inherits the page's font where the SVG doesn't set one.
+        class inline_svg final : public ::litehtml::el_image {
+        public:
+            inline_svg(const std::shared_ptr<::litehtml::document> &doc, container &host, const svg_source &source)
+                : el_image(doc), host_(host), source_(source) {}
+
+            void compute_styles(const bool recursive) override {
+                el_image::compute_styles(recursive);
+                std::vector<std::pair<std::string, std::string> > inherited;
+                const auto [family, size] = host_.font_of(css().get_font());
+                if (!source_.sets("font-family") && !family.empty()) inherited.emplace_back("font-family", family);
+                if (!source_.sets("font-size") && size > 0) {
+                    char text[32];
+                    std::snprintf(text, sizeof text, "%g", size);
+                    inherited.emplace_back("font-size", text);
+                }
+                url_ = host_.inline_picture(source_.xml(inherited));
+            }
+
+            void get_content_size(::litehtml::size &size, ::litehtml::pixel_t) override {
+                host_.get_image_size(url_.c_str(), nullptr, size);
+            }
+
+            // As el_image draws: the picture as its content box's background.
+            void draw(const ::litehtml::uint_ptr hdc, const ::litehtml::pixel_t x, const ::litehtml::pixel_t y, const ::litehtml::position *clip,
+                      const std::shared_ptr<::litehtml::render_item> &ri) override {
+                html_tag::draw(hdc, x, y, clip, ri);
+                ::litehtml::position pos = ri->pos();
+                pos.x += x;
+                pos.y += y;
+                pos.round();
+                if (!pos.does_intersect(clip) || pos.width <= px(0) || pos.height <= px(0)) return;
+                ::litehtml::background_layer layer;
+                layer.clip_box = pos;
+                layer.origin_box = pos;
+                layer.border_box = pos;
+                layer.border_box += ri->get_paddings();
+                layer.border_box += ri->get_borders();
+                layer.repeat = ::litehtml::background_repeat_no_repeat;
+                layer.border_radius = css().get_borders().radius.calc_percents(layer.border_box.width, layer.border_box.height);
+                host_.draw_image(hdc, layer, url_, {});
+            }
+
+            std::string dump_get_name() override { return "svg"; }
+
+        private:
+            container &host_;
+            const svg_source &source_; // in host_.inline_svgs, which outlives the document's elements
+            std::string url_;
+        };
+    }
+
+    std::string container::inline_picture(const std::string &xml) {
+        auto &url = pictures_->inline_svgs[xml];
+        if (!url.empty()) return url;
+        url = "sc-inline-svg:" + std::to_string(pictures_->inline_svgs.size());
+        auto &slot = pictures_->pictures[url];
+        try {
+            auto vector = sc::graphics::drawing::from_svg(xml);
+            const auto page = vector.page().area() > 0 ? vector.page() : sc::size{vector.bounds().right(), vector.bounds().bottom()};
+            slot = picture{std::nullopt, std::move(vector), page};
+        } catch (const std::runtime_error &) {
+            // Not SVG it can read: nothing drawn, as for an <img> of it.
+        }
+        return url;
+    }
+
+    std::pair<std::string, double> container::font_of(const ::litehtml::uint_ptr font) const {
+        if (font == 0 || font > fonts_.size() || !fonts_[font - 1]) return {};
+        return {fonts_[font - 1]->font.family, fonts_[font - 1]->font.size};
+    }
+
+    ::litehtml::element::ptr container::create_element(const char *tag_name, const ::litehtml::string_map &attributes,
+                                                       const std::shared_ptr<::litehtml::document> &doc) {
+        if (std::strcmp(tag_name, "svg") != 0) return nullptr; // litehtml's own elements
+        const auto marked = attributes.find(inline_svg_attribute);
+        if (marked == attributes.end()) return nullptr;
+        std::size_t index = 0;
+        const auto &text = marked->second;
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), index);
+        if (error != std::errc{} || end != text.data() + text.size() || index >= inline_svgs.size()) return nullptr;
+        return std::make_shared<inline_svg>(doc, *this, inline_svgs[index]);
     }
 
     void container::get_media_features(::litehtml::media_features &media) const {

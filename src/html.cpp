@@ -26,7 +26,10 @@ namespace sc::litehtml {
                 // litehtml's own defaults, but tables inherit their font size, as browsers do in standards
                 // mode (litehtml always gives them "medium", as browsers do only in quirks mode).
                 static const std::string defaults = std::string{::litehtml::master_css} + "\ntable { font-size: inherit; }\n";
-                document = ::litehtml::document::createFromString(::litehtml::estring{std::string{text}, ::litehtml::encoding::utf_8}, &host, defaults, css);
+                // Inline <svg> elements are taken out and drawn as pictures (inline_svg.h).
+                auto taken = take_svg(text);
+                host.inline_svgs = std::move(taken.svgs);
+                document = ::litehtml::document::createFromString(::litehtml::estring{std::move(taken.html), ::litehtml::encoding::utf_8}, &host, defaults, css);
                 if (!host.problem().empty()) throw std::invalid_argument(host.problem());
             }
         };

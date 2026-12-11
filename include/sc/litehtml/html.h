@@ -78,6 +78,9 @@ namespace sc::litehtml {
     ///     page.layout(800);                                  // 800 px wide; height() is now known
     ///     page.draw(pdf, sc::transform::scale(0.75));        // px to points, on page 1
     ///
+    /// An inline <svg> is laid out as an image (a replaced element) and drawn as an <img> of the
+    /// same SVG is (sc::graphics::drawing::from_svg), inheriting the page's font family and size.
+    ///
     /// The engine is litehtml, vendored in this module and kept out of its headers, so another can
     /// take its place behind the same class.
     class html {

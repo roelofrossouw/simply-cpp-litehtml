@@ -5,6 +5,8 @@
 
 #include <sc/litehtml/html.h>
 
+#include "inline_svg.h"
+
 #include <litehtml.h>
 
 #include <sc/graphics/bitmap.h>
@@ -32,6 +34,8 @@ namespace sc::litehtml::detail {
         std::map<std::string, std::optional<picture> > pictures;
         // Images that can't be made, by URL, and why: a qr: URI with too much data, say.
         std::map<std::string, std::string> problems;
+        // Inline <svg> documents, by their XML: the URL their picture is kept under.
+        std::map<std::string, std::string> inline_svgs;
     };
 
     class container final : public ::litehtml::document_container {
@@ -42,6 +46,8 @@ namespace sc::litehtml::detail {
         sc::graphics::canvas *target = nullptr;
         double layout_width = 0;
         std::string caption;
+        // The document's inline <svg> elements, taken out of its HTML (take_svg()).
+        std::vector<svg_source> inline_svgs;
 
         [[nodiscard]] const html::options &settings() const { return settings_; }
         // The first image this document needs and can't have (a qr: URI's data too long), as an
@@ -49,6 +55,12 @@ namespace sc::litehtml::detail {
         [[nodiscard]] const std::string &problem() const { return problem_; }
 
         // The settings' viewport height, or an A-series page's proportions.
+        // The URL an inline <svg>'s picture is kept under, read the first time.
+        [[nodiscard]] std::string inline_picture(const std::string &xml);
+
+        // A font's family and size in px, for what an inline <svg> inherits.
+        [[nodiscard]] std::pair<std::string, double> font_of(::litehtml::uint_ptr font) const;
+
         [[nodiscard]] double viewport_height() const { return settings_.viewport_height.value_or(layout_width * 1.414); }
 
         ::litehtml::uint_ptr create_font(const ::litehtml::font_description &description, const ::litehtml::document *doc,

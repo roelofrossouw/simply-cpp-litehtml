@@ -166,6 +166,82 @@ int main() {
         CHECK_LT(std::size_t{0}, count<sc::graphics::drawable>(page.drawing()));
     }
 
+    SECTION("Inline <svg>: a replaced element, drawn as the SVG image of the same text is");
+    {
+        const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100" viewBox="0 0 300 100">)"
+                                R"(<rect x="0" y="0" width="300" height="100" fill="#eee"/>)"
+                                R"(<path d="M0,90 L100,40 L200,60 L300,10" stroke="#3274d9" stroke-width="3" fill="none"/>)"
+                                R"(<text x="10" y="20" font-size="12">Inline svg text</text></svg>)";
+        sc::litehtml::html inline_page{"<p>Before</p>" + svg + "<p>After</p>"};
+        inline_page.layout(600);
+        sc::litehtml::html image_page{"<p>Before</p><img src='data:image/svg+xml;base64," + sc::base64::encode(svg) + "'><p>After</p>"};
+        image_page.layout(600);
+        const auto box = inline_page.select("svg")[0].box();
+        CHECK_EQ(box.width(), 300.0);
+        CHECK_EQ(box.height(), 100.0);
+        CHECK_EQ(inline_page.height(), image_page.height());
+        CHECK_EQ(inline_page.select("p")[1].box().top(), image_page.select("p")[1].box().top());
+        const auto drawn = inline_page.drawing();
+        CHECK_EQ(count<sc::graphics::drawable>(drawn), count<sc::graphics::drawable>(image_page.drawing())); // the rect and the path
+        CHECK_LT(std::size_t{1}, count<sc::graphics::drawable>(drawn));
+        // Its text drawn once, by the SVG (12 px, as it says), not also as the page's text.
+        const auto labels = std::ranges::count_if(drawn.items(), [](const auto &item) {
+            const auto *text = std::get_if<sc::graphics::label>(&item);
+            return text && text->text.content == "Inline svg text";
+        });
+        CHECK_EQ(labels, std::ptrdiff_t{1});
+
+        // Sized by CSS: a width, and the height from the viewBox's proportions; HTML-written (no
+        // xmlns, upper case, camelCase lost by the HTML parser) and inside other elements.
+        sc::litehtml::html sized{"<style>svg { width: 100%; height: auto }</style><div style='width: 400px'><SVG VIEWBOX='0 0 200 50'>"
+                                 "<linearGradient id='g'><stop offset='0' stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient>"
+                                 "<rect width='200' height='50' fill='url(#g)'/></SVG></div>"};
+        sized.layout(600);
+        CHECK_EQ(sized.select("svg")[0].box().width(), 400.0);
+        CHECK_EQ(sized.select("svg")[0].box().height(), 100.0);
+        CHECK_LT(std::size_t{0}, count<sc::graphics::drawable>(sized.drawing()));
+
+        // What's inside doesn't reach the page: no title, no script text, no style for the HTML;
+        // a nested <svg> is part of the outer one; the page's own elements after it stay.
+        sc::litehtml::html inside{"<title>Page</title><svg width='10' height='10'><title>Tip</title><style>p { color: red }</style>"
+                                  "<script>var x = 1;</script><svg width='5' height='5'><rect width='5' height='5'/></svg></svg>"
+                                  "<p id='after'>after</p><svg width='20' height='20'/>"};
+        inside.layout(300);
+        CHECK_EQ(inside.title(), std::string{"Page"});
+        CHECK_EQ(inside.select("svg").size(), std::size_t{2});
+        CHECK_EQ(inside.select("svg")[1].box().width(), 20.0);
+        CHECK(!has_text(inside.drawing(), "var x = 1;"));
+        CHECK(has_text(inside.drawing(), "after"));
+        CHECK_EQ(inside.select("#after").size(), std::size_t{1});
+
+        // Not an <svg> element: text that looks like one, and a page without any.
+        sc::litehtml::html text{"<p>&lt;svg width='10'&gt;</p><textarea><svg></svg></textarea>"};
+        text.layout(300);
+        CHECK(text.select("svg").empty());
+    }
+
+    SECTION("Inline <svg>: sc-webframe's charts, fitted to the width as their style asks");
+    {
+        for (const std::string name: {"line", "bar", "area", "heatmap"}) {
+            std::ifstream in{std::string{SC_TEST_CHARTS} + "/" + name + ".html", std::ios::binary};
+            const std::string chart{std::istreambuf_iterator<char>{in}, {}};
+            CHECK(!chart.empty());
+            // 640 wide; max-width: 100% in a 400 px column less the <figure>'s 40 px margins, the
+            // height from the viewBox.
+            sc::litehtml::html page{"<div style='width: 400px'>" + chart + "</div>"};
+            page.layout(800);
+            const auto svgs = page.select("svg");
+            CHECK_EQ(svgs.size(), std::size_t{1});
+            const auto view_box = svgs[0].attribute("viewBox").value_or(svgs[0].attribute("viewbox").value_or(""));
+            const double height = std::stod(view_box.substr(view_box.rfind(' ') + 1));
+            CHECK_EQ(svgs[0].box().width(), 320.0);
+            CHECK_NEAR(svgs[0].box().height(), height / 2, 0.5);
+            const auto drawn = page.drawing();
+            CHECK_LT(std::size_t{4}, count<sc::graphics::drawable>(drawn));
+            CHECK(!has_text(drawn, "{")); // the chart's data, a script, isn't drawn
+        }
+    }
+
     SECTION("qr: images: a QR code from the URI's data, drawn as shapes, shaped as a data: URI");
     {
         const std::string link = "https://example.com/invoice/123";

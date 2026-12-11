@@ -39,7 +39,7 @@ target_compile_options(sc-litehtml-engine PRIVATE -w) # upstream's code, upstrea
 list(APPEND SOURCE_OBJECTS $<TARGET_OBJECTS:sc-litehtml-engine>)
 
 add_sc_object(html
-        SOURCES src/container.cpp src/container.h
+        SOURCES src/container.cpp src/container.h src/inline_svg.cpp src/inline_svg.h
         INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/src ${LITEHTML_INCLUDE_DIRS}
         LINK_LIBRARIES sc::sc-core sc::sc-geometry sc::sc-http-shared sc::sc-graphics sc::sc-qrencode
         PUBLIC_LINK_LIBRARIES sc::sc-core sc::sc-geometry sc::sc-http-shared sc::sc-graphics sc::sc-qrencode)
