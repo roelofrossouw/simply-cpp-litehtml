@@ -1,13 +1,28 @@
 #include "container_cairo.h"
 #include "cairo_borders.h"
 #include "conic_gradient.h"
+#include "svg.h"
 #include "litehtml/html.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
 using litehtml::operator""_px;
+
+container_cairo::~container_cairo()
+{
+    for(auto& item : m_svg_images)
+    {
+        delete item.second;
+    }
+}
 
 litehtml::pixel_t container_cairo::pt_to_px(float pt) const
 {
@@ -21,34 +36,42 @@ litehtml::pixel_t container_cairo::get_default_font_size() const
     return pt_to_px(12);
 }
 
-void container_cairo::draw_list_marker(litehtml::uint_ptr hdc, const litehtml::list_marker& marker)
+void container_cairo::draw_list_marker(litehtml::uint_ptr hdc, const litehtml::list_marker& marker,
+                                       const litehtml::clipping* clip)
 {
-    if(!marker.image.empty())
+    if(marker.image_id)
     {
-        std::string url;
-        make_url(marker.image.c_str(), marker.baseurl, url);
-
-        auto img = get_image(url);
+        auto img = get_image(*marker.image_id);
         if(img)
         {
-            draw_pixbuf(reinterpret_cast<cairo_t*>(hdc), img, marker.pos.x, marker.pos.y,
-                        cairo_image_surface_get_width(img), cairo_image_surface_get_height(img));
+            auto* cr = reinterpret_cast<cairo_t*>(hdc);
+            cairo_save(cr);
+            apply_clip(cr, clip);
+            draw_pixbuf(cr, img, marker.pos.x, marker.pos.y, cairo_image_surface_get_width(img),
+                        cairo_image_surface_get_height(img));
+            cairo_restore(cr);
             cairo_surface_destroy(img);
         }
     } else
     {
+        double marker_x      = std::ceil(marker.pos.x.value());
+        double marker_y      = std::ceil(marker.pos.y.value());
+        double marker_width  = std::ceil(marker.pos.width.value());
+        double marker_height = std::ceil(marker.pos.height.value());
         switch(marker.marker_type)
         {
         case litehtml::list_style_type_circle:
             {
-                draw_ellipse(reinterpret_cast<cairo_t*>(hdc), marker.pos.x, marker.pos.y, marker.pos.width,
-                             marker.pos.height, marker.color, 1);
+                draw_ellipse(reinterpret_cast<cairo_t*>(hdc), static_cast<float>(marker_x),
+                             static_cast<float>(marker_y), static_cast<float>(marker_width),
+                             static_cast<float>(marker_height), marker.color, 0.2_px, clip);
             }
             break;
         case litehtml::list_style_type_disc:
             {
-                fill_ellipse(reinterpret_cast<cairo_t*>(hdc), marker.pos.x, marker.pos.y, marker.pos.width,
-                             marker.pos.height, marker.color);
+                fill_ellipse(reinterpret_cast<cairo_t*>(hdc), static_cast<float>(marker_x),
+                             static_cast<float>(marker_y), static_cast<float>(marker_width),
+                             static_cast<float>(marker_height), marker.color, clip);
             }
             break;
         case litehtml::list_style_type_square:
@@ -56,9 +79,10 @@ void container_cairo::draw_list_marker(litehtml::uint_ptr hdc, const litehtml::l
             {
                 auto* cr = reinterpret_cast<cairo_t*>(hdc);
                 cairo_save(cr);
+                apply_clip(cr, clip);
 
                 cairo_new_path(cr);
-                cairo_rectangle(cr, marker.pos.x, marker.pos.y, marker.pos.width, marker.pos.height);
+                cairo_rectangle(cr, marker_x, marker_y, marker_width, marker_height);
 
                 set_color(cr, marker.color);
                 cairo_fill(cr);
@@ -72,12 +96,84 @@ void container_cairo::draw_list_marker(litehtml::uint_ptr hdc, const litehtml::l
     }
 }
 
-void container_cairo::get_image_size(const char* src, const char* baseurl, litehtml::size& sz)
+void container_cairo::draw_combobox_marker(litehtml::uint_ptr hdc, const litehtml::position& pos,
+                                           const litehtml::web_color& color, const litehtml::clipping* clip)
 {
-    std::string url;
-    make_url(src, baseurl, url);
+    auto* cr = reinterpret_cast<cairo_t*>(hdc);
+    if(!cr || pos.width <= 0_px || pos.height <= 0_px)
+    {
+        return;
+    }
 
-    auto img = get_image(url);
+    // A stroked chevron; the stroke width follows the marker box and the path is inset by half of
+    // it, so the round caps stay inside pos.
+    const double stroke = std::max(1.0, std::round(static_cast<double>(pos.height) / 3.0));
+    const double inset  = stroke / 2.0;
+
+    cairo_save(cr);
+    apply_clip(cr, clip);
+
+    set_color(cr, color);
+    cairo_set_line_width(cr, stroke);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+    const double left   = static_cast<double>(pos.left());
+    const double right  = static_cast<double>(pos.right());
+    const double top    = static_cast<double>(pos.top());
+    const double bottom = static_cast<double>(pos.bottom());
+    const double center = (left + right) / 2.0;
+
+    cairo_move_to(cr, left + inset, top + inset);
+    cairo_line_to(cr, center, bottom - inset);
+    cairo_line_to(cr, right - inset, top + inset);
+    cairo_stroke(cr);
+
+    cairo_restore(cr);
+}
+
+void container_cairo::draw_checkbox_marker(litehtml::uint_ptr hdc, const litehtml::position& pos,
+                                           const litehtml::web_color& color, const litehtml::clipping* clip)
+{
+    auto* cr = reinterpret_cast<cairo_t*>(hdc);
+    if(!cr || pos.width <= 0_px || pos.height <= 0_px)
+    {
+        return;
+    }
+
+    const double size   = std::min(static_cast<double>(pos.width), static_cast<double>(pos.height));
+    const double stroke = std::max(1.0, std::round(size / 7.0));
+    const double inset  = stroke / 2.0 + std::round(size / 8.0);
+    const double left   = static_cast<double>(pos.left()) + inset;
+    const double right  = static_cast<double>(pos.right()) - inset;
+    const double top    = static_cast<double>(pos.top()) + inset;
+    const double bottom = static_cast<double>(pos.bottom()) - inset;
+    const double width  = right - left;
+    const double height = bottom - top;
+    if(width <= 0.0 || height <= 0.0)
+    {
+        return;
+    }
+
+    cairo_save(cr);
+    apply_clip(cr, clip);
+
+    set_color(cr, color);
+    cairo_set_line_width(cr, stroke);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+    cairo_move_to(cr, left, top + height * 0.55);
+    cairo_line_to(cr, left + width * 0.35, bottom);
+    cairo_line_to(cr, right, top);
+    cairo_stroke(cr);
+
+    cairo_restore(cr);
+}
+
+void container_cairo::get_image_size(litehtml::uint_ptr image_id, litehtml::size& sz)
+{
+    auto img = get_image(image_id);
     if(img)
     {
         sz.width  = cairo_image_surface_get_width(img);
@@ -100,23 +196,20 @@ void container_cairo::clip_background_layer(cairo_t* cr, const litehtml::backgro
 }
 
 void container_cairo::draw_image(litehtml::uint_ptr hdc, const litehtml::background_layer& layer,
-                                 const std::string& url, const std::string& base_url)
+                                 litehtml::uint_ptr image_id, const litehtml::clipping* clip)
 {
-    if(url.empty() || (layer.clip_box.width == 0_px && layer.clip_box.height == 0_px))
+    if(layer.clip_box.width == 0_px && layer.clip_box.height == 0_px)
     {
         return;
     }
 
     auto* cr = reinterpret_cast<cairo_t*>(hdc);
     cairo_save(cr);
-    apply_clip(cr);
+    apply_clip(cr, clip);
 
     clip_background_layer(cr, layer);
 
-    std::string img_url;
-    make_url(url.c_str(), base_url.c_str(), img_url);
-
-    auto* bgbmp = get_image(img_url);
+    auto* bgbmp = get_image(image_id);
     if(bgbmp)
     {
         int image_width  = litehtml::round_f(layer.origin_box.width);
@@ -172,7 +265,7 @@ void container_cairo::draw_image(litehtml::uint_ptr hdc, const litehtml::backgro
 }
 
 void container_cairo::draw_solid_fill(litehtml::uint_ptr hdc, const litehtml::background_layer& layer,
-                                      const litehtml::web_color& color)
+                                      const litehtml::web_color& color, const litehtml::clipping* clip)
 {
     if(color == litehtml::web_color::transparent)
     {
@@ -181,7 +274,7 @@ void container_cairo::draw_solid_fill(litehtml::uint_ptr hdc, const litehtml::ba
 
     auto* cr = reinterpret_cast<cairo_t*>(hdc);
     cairo_save(cr);
-    apply_clip(cr);
+    apply_clip(cr, clip);
 
     clip_background_layer(cr, layer);
 
@@ -276,11 +369,12 @@ static void draw_pattern(
 }
 
 void container_cairo::draw_linear_gradient(litehtml::uint_ptr hdc, const litehtml::background_layer& layer,
-                                           const litehtml::background_layer::linear_gradient& gradient)
+                                           const litehtml::background_layer::linear_gradient& gradient,
+                                           const litehtml::clipping*                          clip)
 {
     auto* cr = reinterpret_cast<cairo_t*>(hdc);
     cairo_save(cr);
-    apply_clip(cr);
+    apply_clip(cr, clip);
 
     clip_background_layer(cr, layer);
 
@@ -342,11 +436,11 @@ void container_cairo::add_path_arc(cairo_t* cr, double x, double y, double rx, d
 }
 
 void container_cairo::draw_borders(litehtml::uint_ptr hdc, const litehtml::borders& borders,
-                                   const litehtml::position& draw_pos, bool /*root*/)
+                                   const litehtml::position& draw_pos, bool /*root*/, const litehtml::clipping* clip)
 {
     auto* cr = reinterpret_cast<cairo_t*>(hdc);
     cairo_save(cr);
-    apply_clip(cr);
+    apply_clip(cr, clip);
 
     cairo_new_path(cr);
 
@@ -466,33 +560,680 @@ void container_cairo::draw_borders(litehtml::uint_ptr hdc, const litehtml::borde
     cairo_restore(cr);
 }
 
-void container_cairo::transform_text(std::string& /*text*/, litehtml::text_transform /*tt*/) {}
-
-void container_cairo::set_clip(const litehtml::position& pos, const litehtml::border_radiuses& bdr_radius)
+// Three box-blur passes approximate a Gaussian blur. Integer arithmetic keeps the result
+// deterministic, so golden test images do not depend on the platform's libm.
+static void blur_a8_surface(cairo_surface_t* surface, int radius)
 {
-    m_clips.emplace_back(pos, bdr_radius);
-}
-
-void container_cairo::del_clip()
-{
-    if(!m_clips.empty())
+    if(radius <= 0)
     {
-        m_clips.pop_back();
+        return;
     }
+    const int width  = cairo_image_surface_get_width(surface);
+    const int height = cairo_image_surface_get_height(surface);
+    if(width <= 0 || height <= 0)
+    {
+        return;
+    }
+    unsigned char* data = cairo_image_surface_get_data(surface);
+    if(!data)
+    {
+        return;
+    }
+    const int stride = cairo_image_surface_get_stride(surface);
+
+    const size_t     size = static_cast<size_t>(width) * static_cast<size_t>(height);
+    std::vector<int> a(size);
+    std::vector<int> b(size);
+    for(int y = 0; y < height; y++)
+    {
+        const unsigned char* row = data + static_cast<size_t>(y) * stride;
+        for(int x = 0; x < width; x++)
+        {
+            a[static_cast<size_t>(y) * width + x] = row[x];
+        }
+    }
+
+    const int  window = 2 * radius + 1;
+    const auto clamp  = [](int value, int limit) { return value < 0 ? 0 : (value >= limit ? limit - 1 : value); };
+
+    for(int pass = 0; pass < 3; pass++)
+    {
+        for(int y = 0; y < height; y++)
+        {
+            const size_t row = static_cast<size_t>(y) * width;
+            int          sum = 0;
+            for(int i = -radius; i <= radius; i++)
+            {
+                sum += a[row + clamp(i, width)];
+            }
+            for(int x = 0; x < width; x++)
+            {
+                b[row + x]  = sum / window;
+                sum        -= a[row + clamp(x - radius, width)];
+                sum        += a[row + clamp(x + radius + 1, width)];
+            }
+        }
+        for(int x = 0; x < width; x++)
+        {
+            int sum = 0;
+            for(int i = -radius; i <= radius; i++)
+            {
+                sum += b[static_cast<size_t>(clamp(i, height)) * width + x];
+            }
+            for(int y = 0; y < height; y++)
+            {
+                a[static_cast<size_t>(y) * width + x]  = sum / window;
+                sum                                   -= b[static_cast<size_t>(clamp(y - radius, height)) * width + x];
+                sum += b[static_cast<size_t>(clamp(y + radius + 1, height)) * width + x];
+            }
+        }
+    }
+
+    for(int y = 0; y < height; y++)
+    {
+        unsigned char* row = data + static_cast<size_t>(y) * stride;
+        for(int x = 0; x < width; x++)
+        {
+            row[x] = static_cast<unsigned char>(a[static_cast<size_t>(y) * width + x]);
+        }
+    }
+    cairo_surface_mark_dirty(surface);
 }
 
-void container_cairo::apply_clip(cairo_t* cr)
+static litehtml::border_radiuses adjust_border_radius(const litehtml::border_radiuses& radius, litehtml::pixel_t delta)
 {
-    for(const auto& clip_box : m_clips)
+    litehtml::border_radiuses result;
+    result.top_left_x     = std::max(0_px, radius.top_left_x + delta);
+    result.top_left_y     = std::max(0_px, radius.top_left_y + delta);
+    result.top_right_x    = std::max(0_px, radius.top_right_x + delta);
+    result.top_right_y    = std::max(0_px, radius.top_right_y + delta);
+    result.bottom_right_x = std::max(0_px, radius.bottom_right_x + delta);
+    result.bottom_right_y = std::max(0_px, radius.bottom_right_y + delta);
+    result.bottom_left_x  = std::max(0_px, radius.bottom_left_x + delta);
+    result.bottom_left_y  = std::max(0_px, radius.bottom_left_y + delta);
+    return result;
+}
+
+void container_cairo::draw_box_shadow(litehtml::uint_ptr hdc, const litehtml::position& box,
+                                      const litehtml::border_radiuses& radius, const litehtml::shadow_paint& shadow,
+                                      const litehtml::clipping* clip)
+{
+    if(!hdc || box.width <= 0_px || box.height <= 0_px || shadow.color.alpha == 0)
     {
-        rounded_rectangle(cr, clip_box.box, clip_box.radius);
+        return;
+    }
+
+    // Cap the blur so the mask surface and the integer blur radius stay in range; oversized
+    // shadows are skipped below anyway.
+    const litehtml::pixel_t blur = std::min(std::max(0_px, shadow.blur), 4096_px);
+    const int blur_radius        = blur > 0_px ? std::max(1, static_cast<int>(std::lround(blur.value() / 2.0))) : 0;
+    const int padding            = blur_radius * 3 + 2;
+
+    // The mask covers the shadow shape plus the blur reach. For an inset shadow the mask area is the
+    // box (it is clipped to the box when composited); the "hole" is cleared out of it.
+    litehtml::position mask_area = box;
+    if(!shadow.inset)
+    {
+        mask_area   += litehtml::margins{shadow.spread, shadow.spread, shadow.spread, shadow.spread};
+        mask_area.x += shadow.x;
+        mask_area.y += shadow.y;
+    }
+    mask_area.x      -= litehtml::pixel_t(padding);
+    mask_area.y      -= litehtml::pixel_t(padding);
+    mask_area.width  += litehtml::pixel_t(padding * 2);
+    mask_area.height += litehtml::pixel_t(padding * 2);
+    mask_area.round();
+    if(mask_area.width <= 0_px || mask_area.height <= 0_px || mask_area.width > 8192_px || mask_area.height > 8192_px)
+    {
+        return;
+    }
+
+    const int surface_width  = static_cast<int>(mask_area.width);
+    const int surface_height = static_cast<int>(mask_area.height);
+    const int origin_x       = static_cast<int>(mask_area.x);
+    const int origin_y       = static_cast<int>(mask_area.y);
+    if(static_cast<long long>(surface_width) * surface_height > 8ll * 1024 * 1024)
+    {
+        return;
+    }
+
+    cairo_surface_t* mask = cairo_image_surface_create(CAIRO_FORMAT_A8, surface_width, surface_height);
+    if(cairo_surface_status(mask) != CAIRO_STATUS_SUCCESS)
+    {
+        cairo_surface_destroy(mask);
+        return;
+    }
+
+    cairo_t* mask_cr = cairo_create(mask);
+    cairo_translate(mask_cr, -origin_x, -origin_y);
+    if(shadow.inset)
+    {
+        cairo_set_source_rgba(mask_cr, 1, 1, 1, 1);
+        cairo_paint(mask_cr);
+
+        litehtml::position hole  = box;
+        hole.x                  += shadow.spread + shadow.x;
+        hole.y                  += shadow.spread + shadow.y;
+        hole.width              -= shadow.spread * 2;
+        hole.height             -= shadow.spread * 2;
+        if(hole.width > 0_px && hole.height > 0_px)
+        {
+            const litehtml::border_radiuses hole_radius = adjust_border_radius(radius, -shadow.spread);
+            cairo_set_operator(mask_cr, CAIRO_OPERATOR_CLEAR);
+            rounded_rectangle(mask_cr, hole, hole_radius);
+            cairo_fill(mask_cr);
+            cairo_set_operator(mask_cr, CAIRO_OPERATOR_OVER);
+        }
+    } else
+    {
+        litehtml::position shape  = box;
+        shape                    += litehtml::margins{shadow.spread, shadow.spread, shadow.spread, shadow.spread};
+        shape.x                  += shadow.x;
+        shape.y                  += shadow.y;
+        if(shape.width <= 0_px || shape.height <= 0_px)
+        {
+            cairo_destroy(mask_cr);
+            cairo_surface_destroy(mask);
+            return;
+        }
+        litehtml::border_radiuses shape_radius = adjust_border_radius(radius, shadow.spread);
+        shape_radius.fix_values(shape.width, shape.height);
+        cairo_set_source_rgba(mask_cr, 1, 1, 1, 1);
+        rounded_rectangle(mask_cr, shape, shape_radius);
+        cairo_fill(mask_cr);
+    }
+    cairo_destroy(mask_cr);
+
+    cairo_surface_flush(mask);
+    blur_a8_surface(mask, blur_radius);
+
+    if(!shadow.inset)
+    {
+        // An outer shadow is painted outside the border box only. Remove the blurred shadow from
+        // behind the element, so transparent backgrounds and images do not show it through.
+        cairo_t* cut = cairo_create(mask);
+        cairo_translate(cut, -origin_x, -origin_y);
+        cairo_set_operator(cut, CAIRO_OPERATOR_CLEAR);
+        rounded_rectangle(cut, box, radius);
+        cairo_fill(cut);
+        cairo_destroy(cut);
+        cairo_surface_mark_dirty(mask);
+    }
+
+    auto* cr = reinterpret_cast<cairo_t*>(hdc);
+    cairo_save(cr);
+    apply_clip(cr, clip);
+    if(shadow.inset)
+    {
+        rounded_rectangle(cr, box, radius);
         cairo_clip(cr);
     }
+    set_color(cr, shadow.color);
+    cairo_mask_surface(cr, mask, origin_x, origin_y);
+    cairo_restore(cr);
+
+    cairo_surface_destroy(mask);
+}
+
+void container_cairo::push_opacity(litehtml::uint_ptr hdc, float opacity)
+{
+    auto* cr = reinterpret_cast<cairo_t*>(hdc);
+    if(!cr)
+    {
+        return;
+    }
+    m_opacity_stack.push_back(opacity);
+    // The group surface inherits the current clip; every draw callback sets its own clip inside
+    // this group, and pop_opacity() restores this state before compositing.
+    cairo_push_group(cr);
+}
+
+void container_cairo::push_blend(litehtml::uint_ptr hdc, litehtml::mix_blend_mode mode)
+{
+    auto* cr = reinterpret_cast<cairo_t*>(hdc);
+    if(!cr)
+    {
+        return;
+    }
+    m_blend_stack.push_back(mode);
+    // As push_opacity(): the element is drawn into a group, composited when it ends
+    cairo_push_group(cr);
+}
+
+void container_cairo::pop_blend(litehtml::uint_ptr hdc)
+{
+    auto* cr = reinterpret_cast<cairo_t*>(hdc);
+    if(!cr || m_blend_stack.empty())
+    {
+        return;
+    }
+    const litehtml::mix_blend_mode mode = m_blend_stack.back();
+    m_blend_stack.pop_back();
+
+    cairo_operator_t op = CAIRO_OPERATOR_OVER;
+    switch(mode)
+    {
+    case litehtml::mix_blend_mode_multiply:
+        op = CAIRO_OPERATOR_MULTIPLY;
+        break;
+    case litehtml::mix_blend_mode_screen:
+        op = CAIRO_OPERATOR_SCREEN;
+        break;
+    case litehtml::mix_blend_mode_overlay:
+        op = CAIRO_OPERATOR_OVERLAY;
+        break;
+    case litehtml::mix_blend_mode_darken:
+        op = CAIRO_OPERATOR_DARKEN;
+        break;
+    case litehtml::mix_blend_mode_lighten:
+        op = CAIRO_OPERATOR_LIGHTEN;
+        break;
+    case litehtml::mix_blend_mode_color_dodge:
+        op = CAIRO_OPERATOR_COLOR_DODGE;
+        break;
+    case litehtml::mix_blend_mode_color_burn:
+        op = CAIRO_OPERATOR_COLOR_BURN;
+        break;
+    case litehtml::mix_blend_mode_hard_light:
+        op = CAIRO_OPERATOR_HARD_LIGHT;
+        break;
+    case litehtml::mix_blend_mode_soft_light:
+        op = CAIRO_OPERATOR_SOFT_LIGHT;
+        break;
+    case litehtml::mix_blend_mode_difference:
+        op = CAIRO_OPERATOR_DIFFERENCE;
+        break;
+    case litehtml::mix_blend_mode_exclusion:
+        op = CAIRO_OPERATOR_EXCLUSION;
+        break;
+    case litehtml::mix_blend_mode_hue:
+        op = CAIRO_OPERATOR_HSL_HUE;
+        break;
+    case litehtml::mix_blend_mode_saturation:
+        op = CAIRO_OPERATOR_HSL_SATURATION;
+        break;
+    case litehtml::mix_blend_mode_color:
+        op = CAIRO_OPERATOR_HSL_COLOR;
+        break;
+    case litehtml::mix_blend_mode_luminosity:
+        op = CAIRO_OPERATOR_HSL_LUMINOSITY;
+        break;
+    case litehtml::mix_blend_mode_plus_lighter:
+        op = CAIRO_OPERATOR_ADD;
+        break;
+    default:
+        // normal, and plus-darker (no Cairo operator): drawn normally
+        break;
+    }
+
+    cairo_pop_group_to_source(cr);
+    cairo_save(cr);
+    cairo_set_operator(cr, op);
+    cairo_paint(cr);
+    cairo_restore(cr);
+}
+
+void container_cairo::pop_opacity(litehtml::uint_ptr hdc)
+{
+    auto* cr = reinterpret_cast<cairo_t*>(hdc);
+    if(!cr || m_opacity_stack.empty())
+    {
+        return;
+    }
+    const float opacity = m_opacity_stack.back();
+    m_opacity_stack.pop_back();
+    cairo_pop_group_to_source(cr);
+    cairo_paint_with_alpha(cr, opacity);
+}
+
+static double srgb_to_linear(double channel)
+{
+    return channel <= 0.04045 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
+}
+
+// Replaces the alpha of an ARGB32 surface with the relative luminance of its (unpremultiplied)
+// color multiplied by its original alpha: https://drafts.csswg.org/css-masking-1/#mask-processing
+static void apply_luminance_mask(cairo_surface_t* surface)
+{
+    cairo_surface_flush(surface);
+
+    auto* data   = cairo_image_surface_get_data(surface);
+    int   width  = cairo_image_surface_get_width(surface);
+    int   height = cairo_image_surface_get_height(surface);
+    int   stride = cairo_image_surface_get_stride(surface);
+    if(!data)
+    {
+        return;
+    }
+
+    for(int y = 0; y < height; y++)
+    {
+        auto* row = reinterpret_cast<std::uint32_t*>(data + static_cast<size_t>(y) * static_cast<size_t>(stride));
+        for(int x = 0; x < width; x++)
+        {
+            const std::uint32_t pixel = row[x];
+            const std::uint32_t alpha = pixel >> 24;
+            if(alpha == 0)
+            {
+                row[x] = 0;
+                continue;
+            }
+
+            // ARGB32 stores premultiplied color channels; the luminance is computed from the
+            // unpremultiplied sRGB values.
+            const double alpha_f = static_cast<double>(alpha) / 255.0;
+            const double red     = static_cast<double>((pixel >> 16) & 0xff) / 255.0 / alpha_f;
+            const double green   = static_cast<double>((pixel >> 8) & 0xff) / 255.0 / alpha_f;
+            const double blue    = static_cast<double>(pixel & 0xff) / 255.0 / alpha_f;
+
+            const double luminance = 0.2126 * srgb_to_linear(std::clamp(red, 0.0, 1.0)) +
+                                     0.7152 * srgb_to_linear(std::clamp(green, 0.0, 1.0)) +
+                                     0.0722 * srgb_to_linear(std::clamp(blue, 0.0, 1.0));
+
+            const auto mask_alpha =
+                static_cast<std::uint32_t>(std::lround(std::clamp(luminance, 0.0, 1.0) * static_cast<double>(alpha)));
+            row[x] = mask_alpha << 24;
+        }
+    }
+
+    cairo_surface_mark_dirty(surface);
+}
+
+static void apply_mask_mode(cairo_surface_t* surface, litehtml::mask_mode mode)
+{
+    // match-source resolves to alpha for <image> mask references, which is all litehtml supports.
+    if(mode == litehtml::mask_mode_luminance)
+    {
+        apply_luminance_mask(surface);
+    }
+}
+
+static cairo_operator_t mask_composite_operator(litehtml::mask_composite composite)
+{
+    switch(composite)
+    {
+    case litehtml::mask_composite_subtract:
+        return CAIRO_OPERATOR_OUT;
+    case litehtml::mask_composite_intersect:
+        return CAIRO_OPERATOR_IN;
+    case litehtml::mask_composite_exclude:
+        return CAIRO_OPERATOR_XOR;
+    case litehtml::mask_composite_add:
+    default:
+        return CAIRO_OPERATOR_OVER;
+    }
+}
+
+cairo_surface_t* container_cairo::build_mask_surface(const mask_group_state& state)
+{
+    cairo_surface_t* combined = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, state.width, state.height);
+    if(cairo_surface_status(combined) != CAIRO_STATUS_SUCCESS)
+    {
+        cairo_surface_destroy(combined);
+        return nullptr;
+    }
+
+    cairo_t* combined_cr = cairo_create(combined);
+    cairo_set_operator(combined_cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(combined_cr);
+    cairo_set_operator(combined_cr, CAIRO_OPERATOR_OVER);
+
+    const litehtml::position surface_box(litehtml::pixel_t(0), litehtml::pixel_t(0),
+                                         litehtml::pixel_t(static_cast<float>(state.width)),
+                                         litehtml::pixel_t(static_cast<float>(state.height)));
+
+    // Layers are listed topmost first; compositing starts with the bottom one.
+    for(int i = static_cast<int>(state.layers.size()) - 1; i >= 0; i--)
+    {
+        const auto& layer = state.layers[static_cast<size_t>(i)];
+
+        cairo_surface_t* layer_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, state.width, state.height);
+        if(cairo_surface_status(layer_surface) != CAIRO_STATUS_SUCCESS)
+        {
+            cairo_surface_destroy(layer_surface);
+            continue;
+        }
+
+        cairo_t* layer_cr = cairo_create(layer_surface);
+        cairo_set_operator(layer_cr, CAIRO_OPERATOR_CLEAR);
+        cairo_paint(layer_cr);
+        cairo_set_operator(layer_cr, CAIRO_OPERATOR_OVER);
+        // The boxes below are already relative to the mask surface origin; the surface itself
+        // starts at state.origin_x/y. Translating here as well would shift the mask content by
+        // the group origin a second time (the group is only offset, not translated, when it is
+        // created by cairo_push_group()).
+
+        if(!layer.no_clip)
+        {
+            cairo_rectangle(layer_cr, static_cast<double>(layer.clip_box.x) - state.origin_x,
+                            static_cast<double>(layer.clip_box.y) - state.origin_y,
+                            static_cast<double>(layer.clip_box.width), static_cast<double>(layer.clip_box.height));
+            cairo_clip(layer_cr);
+        }
+
+        litehtml::position origin_box;
+        origin_box.x      = layer.origin_box.x - litehtml::pixel_t(static_cast<float>(state.origin_x));
+        origin_box.y      = layer.origin_box.y - litehtml::pixel_t(static_cast<float>(state.origin_y));
+        origin_box.width  = layer.origin_box.width;
+        origin_box.height = layer.origin_box.height;
+
+        litehtml::position clip_box;
+        clip_box.x      = layer.clip_box.x - litehtml::pixel_t(static_cast<float>(state.origin_x));
+        clip_box.y      = layer.clip_box.y - litehtml::pixel_t(static_cast<float>(state.origin_y));
+        clip_box.width  = layer.clip_box.width;
+        clip_box.height = layer.clip_box.height;
+
+        litehtml::background_layer bg_layer;
+        bg_layer.border_box = surface_box;
+        bg_layer.clip_box   = layer.no_clip ? surface_box : clip_box;
+        bg_layer.origin_box = origin_box;
+        bg_layer.repeat     = layer.repeat;
+
+        litehtml::background source;
+        source.m_image.push_back(layer.source);
+        source.draw_layer(reinterpret_cast<litehtml::uint_ptr>(layer_cr), 0, bg_layer, this, nullptr);
+
+        cairo_destroy(layer_cr);
+        apply_mask_mode(layer_surface, layer.mode);
+
+        // The compositing operator of the bottom layer is ignored.
+        cairo_set_operator(combined_cr, i == static_cast<int>(state.layers.size()) - 1
+                                            ? CAIRO_OPERATOR_OVER
+                                            : mask_composite_operator(layer.composite));
+        cairo_set_source_surface(combined_cr, layer_surface, 0, 0);
+        cairo_paint(combined_cr);
+        cairo_surface_destroy(layer_surface);
+    }
+
+    cairo_destroy(combined_cr);
+    return combined;
+}
+
+void container_cairo::push_mask(litehtml::uint_ptr hdc, const std::vector<litehtml::mask_layer>& layers)
+{
+    mask_group_state state;
+    state.layers = layers;
+
+    auto* cr = reinterpret_cast<cairo_t*>(hdc);
+    if(cr && !layers.empty())
+    {
+        double x1 = 0;
+        double y1 = 0;
+        double x2 = 0;
+        double y2 = 0;
+        cairo_clip_extents(cr, &x1, &y1, &x2, &y2);
+
+        state.origin_x = std::floor(x1);
+        state.origin_y = std::floor(y1);
+        state.width    = static_cast<int>(std::ceil(x2) - state.origin_x);
+        state.height   = static_cast<int>(std::ceil(y2) - state.origin_y);
+
+        // Very large documents would allocate oversized offscreen surfaces; such elements are
+        // drawn unmasked rather than exhausting memory.
+        if(state.width > 0 && state.height > 0 && state.width <= 8192 && state.height <= 8192)
+        {
+            cairo_push_group(cr);
+            state.active = true;
+        }
+    }
+
+    m_mask_stack.push_back(std::move(state));
+}
+
+void container_cairo::pop_mask(litehtml::uint_ptr hdc)
+{
+    if(m_mask_stack.empty())
+    {
+        return;
+    }
+
+    mask_group_state state = std::move(m_mask_stack.back());
+    m_mask_stack.pop_back();
+
+    auto* cr = reinterpret_cast<cairo_t*>(hdc);
+    if(!cr || !state.active)
+    {
+        return;
+    }
+
+    cairo_pattern_t* content      = cairo_pop_group(cr);
+    cairo_surface_t* mask_surface = build_mask_surface(state);
+    if(mask_surface)
+    {
+        cairo_set_source(cr, content);
+        cairo_mask_surface(cr, mask_surface, state.origin_x, state.origin_y);
+        cairo_surface_destroy(mask_surface);
+    }
+    // A mask that could not be built is fully transparent, so the element paints nothing.
+    cairo_pattern_destroy(content);
+}
+
+char32_t container_cairo::text_case_mapper::upper(char32_t ch) const
+{
+    return (ch >= 'a' && ch <= 'z') ? ch - 'a' + 'A' : ch;
+}
+
+char32_t container_cairo::text_case_mapper::lower(char32_t ch) const
+{
+    return (ch >= 'A' && ch <= 'Z') ? ch - 'A' + 'a' : ch;
+}
+
+std::string container_cairo::text_case_mapper::to_upper(const std::string& text) const
+{
+    std::string                   ret;
+    const litehtml::utf8_to_utf32 utf32(text);
+    for(const char32_t* ch = utf32; *ch; ch++)
+    {
+        litehtml::append_char(ret, upper(*ch));
+    }
+    return ret;
+}
+
+std::string container_cairo::text_case_mapper::to_lower(const std::string& text) const
+{
+    std::string                   ret;
+    const litehtml::utf8_to_utf32 utf32(text);
+    for(const char32_t* ch = utf32; *ch; ch++)
+    {
+        litehtml::append_char(ret, lower(*ch));
+    }
+    return ret;
+}
+
+std::string container_cairo::text_case_mapper::to_title(char32_t ch) const
+{
+    std::string ret;
+    litehtml::append_char(ret, upper(ch));
+    return ret;
+}
+
+bool container_cairo::text_case_mapper::is_word_char(char32_t ch) const
+{
+    if(ch < 0x80)
+    {
+        return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    }
+    // Latin-1 punctuation/symbols (except ª µ º), × ÷, general and CJK punctuation separate words
+    if(ch <= 0xBF)
+    {
+        return ch == 0xAA || ch == 0xB5 || ch == 0xBA;
+    }
+    return ch != 0xD7 && ch != 0xF7 && (ch < 0x2000 || ch > 0x206F) && (ch < 0x3000 || ch > 0x303F);
+}
+
+void container_cairo::apply_text_transform(std::string& text, litehtml::text_transform tt,
+                                           const text_case_mapper& mapper)
+{
+    switch(tt)
+    {
+    case litehtml::text_transform_uppercase:
+        text = mapper.to_upper(text);
+        break;
+    case litehtml::text_transform_lowercase:
+        text = mapper.to_lower(text);
+        break;
+    case litehtml::text_transform_capitalize:
+        {
+            std::u32string str = static_cast<const char32_t*>(litehtml::utf8_to_utf32(text));
+            std::string    ret;
+            bool           in_word = false;
+            for(size_t i = 0; i < str.size(); i++)
+            {
+                char32_t ch = str[i];
+                if(mapper.is_word_char(ch))
+                {
+                    if(in_word)
+                    {
+                        litehtml::append_char(ret, ch);
+                    } else
+                    {
+                        ret     += mapper.to_title(ch);
+                        in_word  = true;
+                    }
+                } else
+                {
+                    // An apostrophe between letters does not start a new word: "don't" -> "Don't"
+                    in_word = in_word && (ch == '\'' || ch == 0x2019) && i + 1 < str.size() &&
+                              mapper.is_word_char(str[i + 1]);
+                    litehtml::append_char(ret, ch);
+                }
+            }
+            text = ret;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void container_cairo::transform_text(std::string& text, litehtml::text_transform tt)
+{
+    apply_text_transform(text, tt, text_case_mapper{});
+}
+
+void container_cairo::apply_clip(cairo_t* cr, const litehtml::clipping* clip)
+{
+    litehtml::clipping::apply(clip, [cr, this](const litehtml::clipping& region) {
+        const auto& pos = region.pos();
+        if(region.clips_x() && region.clips_y())
+        {
+            rounded_rectangle(cr, pos, region.radius());
+        } else
+        {
+            double left, top, right, bottom;
+            cairo_clip_extents(cr, &left, &top, &right, &bottom);
+            cairo_new_path(cr);
+            cairo_rectangle(cr, region.clips_x() ? pos.x.value() : left, region.clips_y() ? pos.y.value() : top,
+                            region.clips_x() ? pos.width.value() : right - left,
+                            region.clips_y() ? pos.height.value() : bottom - top);
+        }
+        cairo_clip(cr);
+    });
 }
 
 void container_cairo::draw_ellipse(cairo_t* cr, litehtml::pixel_t x, litehtml::pixel_t y, litehtml::pixel_t width,
                                    litehtml::pixel_t height, const litehtml::web_color& color,
-                                   litehtml::pixel_t line_width)
+                                   litehtml::pixel_t line_width, const litehtml::clipping* clip)
 {
     if(!cr || width == 0_px || height == 0_px)
     {
@@ -500,7 +1241,7 @@ void container_cairo::draw_ellipse(cairo_t* cr, litehtml::pixel_t x, litehtml::p
     }
     cairo_save(cr);
 
-    apply_clip(cr);
+    apply_clip(cr, clip);
 
     cairo_new_path(cr);
 
@@ -516,7 +1257,8 @@ void container_cairo::draw_ellipse(cairo_t* cr, litehtml::pixel_t x, litehtml::p
 }
 
 void container_cairo::fill_ellipse(cairo_t* cr, litehtml::pixel_t x, litehtml::pixel_t y, litehtml::pixel_t width,
-                                   litehtml::pixel_t height, const litehtml::web_color& color)
+                                   litehtml::pixel_t height, const litehtml::web_color& color,
+                                   const litehtml::clipping* clip)
 {
     if(!cr || width == 0_px || height == 0_px)
     {
@@ -524,7 +1266,7 @@ void container_cairo::fill_ellipse(cairo_t* cr, litehtml::pixel_t x, litehtml::p
     }
     cairo_save(cr);
 
-    apply_clip(cr);
+    apply_clip(cr, clip);
 
     cairo_new_path(cr);
 
@@ -658,6 +1400,12 @@ void container_cairo::get_media_features(litehtml::media_features& media) const
     media.monochrome    = 0;
     media.color_index   = 256;
     media.resolution    = 96;
+    // The reference container targets desktop rendering; override get_media_features
+    // in a subclass for touch-only devices.
+    media.hover       = litehtml::media_hover_hover;
+    media.any_hover   = litehtml::media_hover_hover;
+    media.pointer     = litehtml::media_pointer_fine;
+    media.any_pointer = litehtml::media_pointer_fine;
 }
 
 void container_cairo::get_language(std::string& language, std::string& culture) const
@@ -669,11 +1417,12 @@ void container_cairo::get_language(std::string& language, std::string& culture) 
 void container_cairo::link(const std::shared_ptr<litehtml::document>& /*ptr*/, const litehtml::element::ptr& /*el*/) {}
 
 void container_cairo::draw_radial_gradient(litehtml::uint_ptr hdc, const litehtml::background_layer& layer,
-                                           const litehtml::background_layer::radial_gradient& gradient)
+                                           const litehtml::background_layer::radial_gradient& gradient,
+                                           const litehtml::clipping*                          clip)
 {
     auto* cr = reinterpret_cast<cairo_t*>(hdc);
     cairo_save(cr);
-    apply_clip(cr);
+    apply_clip(cr, clip);
 
     clip_background_layer(cr, layer);
 
@@ -728,11 +1477,12 @@ void container_cairo::draw_radial_gradient(litehtml::uint_ptr hdc, const litehtm
 }
 
 void container_cairo::draw_conic_gradient(litehtml::uint_ptr hdc, const litehtml::background_layer& layer,
-                                          const litehtml::background_layer::conic_gradient& gradient)
+                                          const litehtml::background_layer::conic_gradient& gradient,
+                                          const litehtml::clipping*                         clip)
 {
     auto* cr = reinterpret_cast<cairo_t*>(hdc);
     cairo_save(cr);
-    apply_clip(cr);
+    apply_clip(cr, clip);
 
     clip_background_layer(cr, layer);
 

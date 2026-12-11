@@ -1,0 +1,1074 @@
+#include "litehtml/css_parser.h"
+#include "litehtml/document.h"
+#include "litehtml/html_tag.h"
+#include "litehtml/render_item.h"
+#include "litehtml/style.h"
+#include "grid_test_container.h"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <utility>
+
+namespace
+{
+    bool check(bool condition, const std::string& message)
+    {
+        if(!condition)
+        {
+            std::cerr << message << '\n';
+        }
+        return condition;
+    }
+
+    bool near(float actual, float expected)
+    {
+        const bool match = std::abs(actual - expected) < 0.01f;
+        if(!match)
+        {
+            std::cerr << "actual " << actual << ", expected " << expected << '\n';
+        }
+        return match;
+    }
+
+    bool parse(const std::string& text, litehtml::css_length& result, int options = litehtml::f_length_percentage)
+    {
+        auto tokens = litehtml::normalize(text, litehtml::f_componentize | litehtml::f_remove_whitespace);
+        return tokens.size() == 1 && result.from_token(tokens[0], options);
+    }
+
+    class math_container : public grid_test_container
+    {
+      public:
+        int                                                  viewport_width   = 800;
+        int                                                  image_size_calls = 0;
+        mutable int                                          viewport_calls   = 0;
+        litehtml::position                                   image_box;
+        std::vector<litehtml::background_layer::color_point> stops;
+        litehtml::uint_ptr create_font(const litehtml::font_description& description, const litehtml::document* doc,
+                                       litehtml::font_metrics* metrics) override
+        {
+            const auto font   = grid_test_container::create_font(description, doc, metrics);
+            metrics->x_height = description.size / 2;
+            metrics->ch_width = description.size / 4;
+            return font;
+        }
+        void get_media_features(litehtml::media_features& media) const override
+        {
+            grid_test_container::get_media_features(media);
+            media.width = viewport_width;
+        }
+        void get_viewport(litehtml::position& viewport) const override
+        {
+            ++viewport_calls;
+            grid_test_container::get_viewport(viewport);
+            viewport.width = viewport_width;
+        }
+        void get_image_size(litehtml::uint_ptr, litehtml::size& size) override
+        {
+            ++image_size_calls;
+            size = {10, 10};
+        }
+        void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer, litehtml::uint_ptr,
+                        const litehtml::clipping*) override
+        {
+            image_box = layer.origin_box;
+        }
+        void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer&,
+                                  const litehtml::background_layer::linear_gradient& gradient,
+                                  const litehtml::clipping*) override
+        {
+            stops = gradient.color_points;
+        }
+    };
+
+    class image_container : public grid_test_container
+    {
+      public:
+        std::map<std::pair<std::string, std::string>, litehtml::uint_ptr> images;
+        std::vector<litehtml::uint_ptr>                                   sized;
+        std::vector<litehtml::uint_ptr>                                   drawn;
+        std::vector<litehtml::uint_ptr>                                   markers;
+        std::vector<litehtml::uint_ptr>                                   masks;
+        std::string                                                       base      = "original";
+        int                                                               loads     = 0;
+        int                                                               gradients = 0;
+
+        litehtml::uint_ptr load_image(const std::string& src, const std::string& baseurl, bool) override
+        {
+            ++loads;
+            return images.emplace(std::make_pair(baseurl.empty() ? base : baseurl, src), images.size()).first->second;
+        }
+        void get_image_size(litehtml::uint_ptr image_id, litehtml::size& size) override
+        {
+            sized.push_back(image_id);
+            size = {20, 10};
+        }
+        void draw_image(litehtml::uint_ptr, const litehtml::background_layer&, litehtml::uint_ptr image_id,
+                        const litehtml::clipping*) override
+        {
+            drawn.push_back(image_id);
+        }
+        void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker& marker,
+                              const litehtml::clipping*) override
+        {
+            if(marker.image_id)
+            {
+                markers.push_back(*marker.image_id);
+            }
+        }
+        void push_mask(litehtml::uint_ptr, const std::vector<litehtml::mask_layer>& layers) override
+        {
+            for(const auto& layer : layers)
+            {
+                if(layer.source.image_id)
+                {
+                    masks.push_back(*layer.source.image_id);
+                }
+            }
+        }
+        void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer&,
+                                  const litehtml::background_layer::linear_gradient&,
+                                  const litehtml::clipping*) override
+        {
+            ++gradients;
+        }
+    };
+
+    class inherited_values : public litehtml::element
+    {
+      public:
+        using element::element;
+        bool get_custom_property(litehtml::string_id name, litehtml::css_token_vector& result) const override
+        {
+            if(name != litehtml::_id("--custom"))
+            {
+                return false;
+            }
+            result = {litehtml::css_token(litehtml::IDENT, "inherited")};
+            return true;
+        }
+        litehtml::css_quotes get_quotes() const override
+        {
+            return litehtml::css_quotes::from_strings({"[", "]"});
+        }
+    };
+
+    class custom_svg : public litehtml::html_tag
+    {
+      public:
+        using html_tag::html_tag;
+        std::string source;
+        void        set_svg_source(std::string text) override
+        {
+            source = std::move(text);
+        }
+    };
+
+    class svg_container : public grid_test_container
+    {
+      public:
+        std::shared_ptr<custom_svg> svg;
+        litehtml::element::ptr      create_element(const char*                    tag, const litehtml::string_map&,
+                                                   const litehtml::document::ptr& doc) override
+        {
+            if(std::string(tag) == "svg")
+            {
+                svg = std::make_shared<custom_svg>(doc);
+                return svg;
+            }
+            return nullptr;
+        }
+    };
+
+    bool element_dispatch_tests()
+    {
+        using namespace litehtml;
+        grid_test_container container;
+        const auto          doc    = std::make_shared<document>(&container);
+        const auto          source = std::make_shared<inherited_values>(doc);
+        const auto          child  = std::make_shared<html_tag>(doc);
+        child->parent(source);
+        css_token_vector tokens;
+        bool ok  = check(child->get_custom_property(_id("--custom"), tokens) && tokens.size() == 1 &&
+                             tokens[0].str() == "inherited" && !child->get_custom_property(_id("--missing"), tokens),
+                         "custom properties should inherit through virtual access on a non-html-tag parent");
+        ok      &= check(child->get_quotes() == css_quotes::from_strings({"[", "]"}),
+                         "quotes should inherit through virtual access on a non-html-tag parent");
+        const auto plain = std::make_shared<element>(doc);
+        child->parent(plain);
+        ok &= check(!child->get_custom_property(_id("--custom"), tokens) && child->get_quotes() == css_quotes{},
+                    "a plain element parent should retain missing-property and initial-quotes behavior");
+        child->parent(nullptr);
+        ok &= check(!child->get_custom_property(_id("--custom"), tokens) && child->get_quotes() == css_quotes{},
+                    "a root tag should retain missing-property and initial-quotes behavior");
+
+        svg_container     svg_host;
+        const std::string markup  = "<svg viewBox='0 0 10 10'><rect width='10' height='10'/></svg>";
+        const auto        svg_doc = document::createFromString(markup, &svg_host);
+        ok &= check(svg_doc && svg_host.svg && svg_host.svg->source == markup,
+                    "a container-provided SVG should receive its exact source through virtual dispatch");
+        return ok;
+    }
+
+    bool image_id_tests()
+    {
+        using namespace litehtml;
+        bool ok = true;
+        for(const std::string markup :
+            {"<img id=target src=shared>", "<input id=target type=image src=shared>",
+             R"(<div id=target style='width:40px;height:30px;background-image:url(shared),linear-gradient(red,blue)'></div>)",
+             "<ul style='list-style-image:url(shared)'><li id=target>item</li></ul>",
+             "<div id=target style='width:40px;height:30px;mask-image:url(shared),linear-gradient(red,blue)'></div>"})
+        {
+            image_container container;
+            const auto      doc =
+                document::createFromString("<!doctype html><style>body{margin:0}</style>" + markup, &container);
+            ok &= check(container.loads > 0 && container.images.size() == 1, "image sources load and deduplicate");
+            const auto load_count = container.loads;
+            container.base        = "changed-after-loading";
+            doc->render(800);
+            doc->draw(0, 0, 0, nullptr);
+            ok &= check(!container.sized.empty(), "each image path sizes the saved ID");
+            ok &= check(!container.drawn.empty() || !container.markers.empty() || !container.masks.empty(),
+                        "each image path passes its saved ID to painting");
+            for(const auto* ids : {&container.sized, &container.drawn, &container.markers, &container.masks})
+            {
+                ok &= check(std::all_of(ids->begin(), ids->end(), [](uint_ptr id) { return id == 0; }),
+                            "ID zero is forwarded without interpretation");
+            }
+            doc->render(400);
+            doc->draw(0, 0, 0, nullptr);
+            ok &= check(container.loads == load_count, "layout and paint reuse IDs without loading or resolving again");
+            if(markup.find("background-image") != std::string::npos)
+            {
+                ok &= check(container.gradients == 2, "image ID state preserves adjacent gradient layers");
+            }
+        }
+
+        image_container container;
+        const auto      doc    = document::createFromString("<img id=target src=first>", &container);
+        const auto      target = doc->root()->select_one("#target");
+        target->set_attr("src", "second");
+        target->parse_attributes();
+        target->compute_styles();
+        size intrinsic;
+        target->get_content_size(intrinsic, 800);
+        ok &= check(container.sized.back() == 1, "changing an image source replaces its saved ID");
+        target->set_attr("src", "");
+        target->parse_attributes();
+        target->compute_styles();
+        container.sized.clear();
+        target->get_content_size(intrinsic, 800);
+        doc->render(800);
+        doc->draw(0, 0, 0, nullptr);
+        ok &= check(container.sized.empty() && container.drawn.empty() && intrinsic.width == 0_px &&
+                        intrinsic.height == 0_px,
+                    "removing a source clears the saved ID without treating zero as absence");
+
+        const auto styled = document::createFromString(
+            "<ul style='list-style-image:url(first)'><li id=item>item</li></ul>"
+            "<div id=box style='width:30px;height:20px;background-image:url(first);mask-image:url(first)'></div>",
+            &container);
+        const auto  box         = styled->root()->select_one("#box");
+        const auto  item        = styled->root()->select_one("#item");
+        const char* replacement = "width:30px;height:20px;background-image:url(second);"
+                                  "mask-image:url(second);list-style-image:url(second)";
+        box->set_attr("style", replacement);
+        item->set_attr("style", replacement);
+        box->compute_styles();
+        item->compute_styles();
+        styled->render(800);
+        styled->draw(0, 0, 0, nullptr);
+        ok &= check(container.drawn.back() == 1 && container.markers.back() == 1 && container.masks.back() == 1,
+                    "style changes replace background, inherited list and mask IDs");
+        const char* removal = "background-image:none;mask-image:none;list-style-image:none";
+        box->set_attr("style", removal);
+        item->set_attr("style", removal);
+        box->compute_styles();
+        item->compute_styles();
+        container.drawn.clear();
+        container.markers.clear();
+        container.masks.clear();
+        styled->render(800);
+        styled->draw(0, 0, 0, nullptr);
+        ok &= check(container.drawn.empty() && container.markers.empty() && container.masks.empty(),
+                    "removing image styles clears saved image IDs");
+        return ok;
+    }
+
+    bool check_parser_inputs()
+    {
+        using namespace litehtml;
+        const std::string text   = ".a{--Case:var(--fallback,(1px;2px));width:calc(1px + 2px) ! important;color:#1234}";
+        auto              tokens = normalize(text);
+        css_parser        owned(tokens);
+        tokens.clear();
+        auto rules = owned.consume_list_of_rules(true);
+        bool ok    = check(rules.size() == 1 && get_repr(rules[0]->prelude) == ".a",
+                           "the owning parser retains its input after the source is cleared");
+        if(rules.size() != 1)
+        {
+            return false;
+        }
+
+        const auto original = get_repr(rules[0]->block.value);
+        css_parser temporary(normalize(text));
+        auto       temporary_rules = temporary.consume_list_of_rules(true);
+        ok &= check(temporary_rules.size() == 1 && get_repr(temporary_rules[0]->block.value) == original,
+                    "the owning parser retains tokens moved from a temporary normalization result");
+        raw_declaration::vector decls;
+        raw_rule::vector        nested;
+        css_parser::borrow_tokens(rules[0]->block.value).consume_style_block_contents(decls, nested);
+        ok &= check(decls.size() == 3 && !decls[0].value.empty() && nested.empty() &&
+                        get_repr(rules[0]->block.value) == original,
+                    "borrowed componentized input remains intact after declaration parsing");
+        if(decls.size() != 3 || decls[0].value.empty())
+        {
+            return false;
+        }
+        ok &= check(decls[0].name == "--Case" && get_repr(decls[0].value) == "var(--fallback,(1px;2px))" &&
+                        decls[1].important && get_repr(decls[1].value) == "calc(1px + 2px)" &&
+                        decls[2].value.size() == 1 && decls[2].value[0].type == HASH &&
+                        decls[2].value[0].hash_type == css_hash_unrestricted,
+                    "borrowed declaration parsing preserves nested semicolons, importance and hash tokens");
+        css_length length;
+        ok &= check(decls[1].value.size() == 1 && length.from_token(decls[1].value[0], f_length_percentage) &&
+                        near(length.calc_percent(0).value(), 3),
+                    "moved nested numeric tokens retain units and operator whitespace");
+        decls[0].value[0].name()  = "changed";
+        ok                       &= check(get_repr(rules[0]->block.value) == original,
+                                          "declaration output owns its tokens independently of borrowed input");
+
+        auto incomplete = normalize("@layer base{.a{width:calc(1px + 2px");
+        auto recovered  = css_parser::borrow_tokens(incomplete).consume_list_of_rules(true);
+        ok &= check(recovered.size() == 1 && recovered[0]->name == "layer" && recovered[0]->block.type == CURLY_BLOCK,
+                    "borrowed parsing recovers nested blocks and functions at EOF");
+        return ok;
+    }
+
+    class stylesheet_container : public grid_test_container
+    {
+      public:
+        std::map<std::string, std::string> sheets;
+
+        void import_css(std::string& text, const std::string& url, std::string& baseurl) override
+        {
+            text    = sheets[url];
+            baseurl = url;
+        }
+    };
+
+    bool check_duplicate_stylesheets()
+    {
+        using namespace litehtml;
+        stylesheet_container container;
+        container.sheets["a.css"] = "@layer l{@media all{.a{color:red}}}.b{color:red}";
+        container.sheets["b.css"] = ".a,.b{color:blue}";
+        const std::string a       = "<link rel=stylesheet href=a.css>";
+        const std::string b       = "<link rel=stylesheet href=b.css>";
+        const auto doc = document::createFromString(a + b + a + "<div class=a></div><div class=b></div>", &container);
+        // .b proves the repeated sheet is applied at its last position: its unlayered .b{red} beats the earlier blue.
+        bool ok = check(doc->root()->select_one(".b")->css().get_color() == web_color(255, 0, 0),
+                        "a repeated linked stylesheet keeps the cascade position of its last copy");
+        // .a{red} is inside @layer l, so the unlayered .a{blue} of the sheet between the two copies wins.
+        ok &= check(doc->root()->select_one(".a")->css().get_color() == web_color(0, 0, 255),
+                    "a layered rule loses to the unlayered rule of the following stylesheet");
+
+        // A skipped earlier copy must not move the layers it declares: x.css declares a and b before y.css
+        // declares c, so c wins even though x.css is linked again afterwards.
+        container.sheets["x.css"]     = "@layer a; @layer b; @layer a{.t{color:red}} @layer b{.t{color:blue}}";
+        container.sheets["y.css"]     = "@layer c{.t{color:green}}";
+        const std::string x           = "<link rel=stylesheet href=x.css>";
+        const std::string y           = "<link rel=stylesheet href=y.css>";
+        const auto        layered_doc = document::createFromString(x + y + x + "<div class=t></div>", &container);
+        ok &= check(layered_doc->root()->select_one(".t")->css().get_color() == web_color(0, 128, 0),
+                    "a repeated linked stylesheet keeps the layer order of its first copy");
+
+        const std::string sa = "<style>.c{color:red}</style>";
+        const std::string sb = "<style>.c{color:blue}</style>";
+        const auto inline_doc = document::createFromString(sa + sb + sa + "<div class=c></div>", &container);
+        ok &= check(inline_doc->root()->select_one(".c")->css().get_color() == web_color(255, 0, 0),
+                    "repeated inline stylesheets keep the cascade position of their last copy");
+        return ok;
+    }
+} // namespace
+
+int main()
+{
+    using namespace litehtml;
+    bool           ok = check_parser_inputs();
+    ok &= check_duplicate_stylesheets();
+    math_container container;
+    const auto     context = document::createFromString("<style>html{font-size:16px}</style>", &container);
+    font_metrics   metrics;
+    metrics.font_size   = 20;
+    metrics.line_height = 30;
+    metrics.x_height    = 10;
+    metrics.ch_width    = 8;
+    css_length length;
+    struct example
+    {
+        const char* css;
+        float       basis;
+        float       expected;
+    };
+    const example valid[] = {
+        {"calc(100% - 20px)",                        300, 280        },
+        {"calc(10px + 2 * (3px - 1px))",             0,   14         },
+        {"calc(1em + 2rem + 3ex + 4ch)",             0,   114        },
+        {"1lh",                                      0,   30         },
+        {"calc(1lh + 2px)",                          0,   32         },
+        {"calc(1lh / 1px * 4px)",                    0,   120        },
+        {"calc(1rlh + 2px)",                         0,   18         },
+        {"calc(1in - 72pt + 2.54cm - 25.4mm + 1pc)", 0,   16         },
+        {"calc(10vw + 10vh + 1vmin + 1vmax)",        0,   154        },
+        {"calc((100vw / 20px) * 1px)",               0,   40         },
+        {"calc((1in / 24px) * 2em)",                 0,   160        },
+        {"calc(2px * 3px / 1px)",                    0,   6          },
+        {"calc(1 / 2px * 4px * 3px)",                0,   6          },
+        {"calc((100% / 50%) * 10px)",                200, 20         },
+        {"min(50%, 150px)",                          200, 100        },
+        {"min(50%, 150px)",                          400, 150        },
+        {"max(calc(50% - 20px), 40px)",              100, 40         },
+        {"clamp(40px, 50%, 120px)",                  200, 100        },
+        {"clamp(120px, 50%, 40px)",                  200, 120        },
+        {"clamp(none, 50%, 40px)",                   200, 40         },
+        {"clamp(40px, 50%, none)",                   200, 100        },
+        {"CALC(MAX(1px, 2px) + calc(3px))",          0,   5          },
+        {"calc(-10px + +5px)",                       0,   -5         },
+        {"calc((1px / 0) * 0)",                      0,   0          },
+        {"min(calc(0px / 0), 10px)",                 0,   0          },
+        {"calc(pi * 1px)",                           0,   3.14159265f}
+    };
+    for(const auto& value : valid)
+    {
+        ok &= check(parse(value.css, length), std::string("parse: ") + value.css);
+        ok &= check(near(context->to_pixels(length, metrics, pixel_t(value.basis)).value(), value.expected),
+                    std::string("evaluate: ") + value.css);
+    }
+    const char* invalid[] = {"calc()",
+                             "calc(1px +)",
+                             "calc(1px, 2px)",
+                             "calc(1px + 1)",
+                             "calc(0)",
+                             "calc(2px * 3px)",
+                             "calc(1px / 2px)",
+                             "calc(1px +2px)",
+                             "calc(1px+ 2px)",
+                             "calc(1px/**/+/**/2px)",
+                             "calc(1px + 1fr)",
+                             "min()",
+                             "min(1px,)",
+                             "max(1px, 2)",
+                             "clamp(1px, 2px)",
+                             "clamp(1px, 2px, 3px, 4px)",
+                             "clamp(1px, none, 3px)",
+                             "calc(sin(1px))",
+                             "calc(auto)"};
+    for(const auto* css : invalid)
+    {
+        length.set_value(37, css_units_px);
+        ok &= check(!parse(css, length) && near(length.val(), 37), std::string("reject atomically: ") + css);
+    }
+    style sizing;
+    sizing.add("width:min-content; height:max-content; min-width:fit-content; "
+               "min-height:fit-content(calc(10px + 50%)); max-width:fit-content(2em); max-height:fit-content(20px)");
+    ok                  &= check(sizing.get_property(_width_).is<css_length>() &&
+                                     sizing.get_property(_width_).get<css_length>().predef() == sizing_min_content &&
+                                     sizing.get_property(_height_).get<css_length>().predef() == sizing_max_content &&
+                                     sizing.get_property(_min_width_).get<css_length>().predef() == sizing_fit_content,
+                                 "parse intrinsic sizing keywords");
+    auto calculated_fit  = sizing.get_property(_min_height_).get<css_length>();
+    auto relative_fit    = sizing.get_property(_max_width_).get<css_length>();
+    context->cvt_units(calculated_fit, metrics, 0_px);
+    context->cvt_units(relative_fit, metrics, 0_px);
+    ok &= check(calculated_fit.fit_content_argument() && calculated_fit.has_percentage() &&
+                    near(calculated_fit.fit_content_argument()->calc_percent(100_px).value(), 60) &&
+                    relative_fit.fit_content_argument() &&
+                    near(relative_fit.fit_content_argument()->calc_percent(0_px).value(), 40) &&
+                    sizing.get_property(_max_height_).get<css_length>().fit_content_argument(),
+                "preserve and resolve fit-content arguments");
+    style invalid_sizing;
+    invalid_sizing.add("width:17px; width:fit-content(-1px); width:fit-content(10px,20px); "
+                       "padding-left:3px; padding-left:fit-content(10px)");
+    ok                   &= check(near(invalid_sizing.get_property(_width_).get<css_length>().val(), 17) &&
+                                      near(invalid_sizing.get_property(_padding_left_).get<css_length>().val(), 3),
+                                  "reject invalid fit-content and keep it out of unrelated properties");
+    std::string long_sum  = "calc(1px";
+    for(int i = 1; i < 32; i++)
+    {
+        long_sum += " + 1px";
+    }
+    long_sum += ')';
+    ok       &= check(parse(long_sum, length) && near(length.calc_percent(0).value(), 32),
+                      "operator whitespace survives the large-token normalization path");
+    long_sum.erase(8, 1);
+    ok &= check(!parse(long_sum, length), "large-token normalization does not manufacture missing operator whitespace");
+    ok &= check(parse("calc(-20px)", length, f_length | f_positive) &&
+                    near(context->to_pixels(length, metrics, 0).value(), 0),
+                "negative calculated lengths clamp at the consuming property");
+    ok &= check(parse("calc(100% / 50% * 10px)", length, f_length) &&
+                    near(context->to_pixels(length, metrics, 0).value(), 20),
+                "unhinted percentage ratios cancel without a containing-block basis");
+    ok &= check(parse("calc(100% - 100% + 10px)", length) && length.has_percentage(),
+                "cancelled percentages retain computed-value dependency");
+    ok &=
+        check(parse("calc(infinity * 1px)", length) && std::isfinite(context->to_pixels(length, metrics, 0).value()) &&
+                  context->to_pixels(length, metrics, 0) > 1000000_px,
+              "infinity is censored to the supported finite pixel range");
+    ok        &= check(parse("min(50%, 150px)", length), "parse shared expression");
+    auto copy  = length;
+    copy.resolve_units(
+        [&](float value, css_units unit) { return context->to_pixels(css_length(value, unit), metrics, 0).value(); });
+    ok &= check(near(copy.calc_percent(200).value(), 100) && near(copy.calc_percent(400).value(), 150) &&
+                    near(context->to_pixels(length, metrics, 200).value(), 100),
+                "copying and repeated evaluation retain independent percentage bases");
+    css_length roundtrip;
+    ok &= check(parse(copy.to_string(), roundtrip) && near(context->to_pixels(roundtrip, metrics, 400).value(), 150),
+                "math diagnostics retain the expression rather than freezing an arbitrary percentage basis");
+
+    const auto doc = document::createFromString(
+        "<!doctype html><style>body{margin:0}#host{width:100%;height:200px;font-size:20px}"
+        "#box{--size:20px;width:calc(100% - var(--size));height:clamp(20px,50%,120px);"
+        "padding:calc(2px + 1%);margin-left:calc(-10px + 5px);border:calc(1px + 1px) solid}"
+        "#font{font-size:calc(50% + 2px);line-height:calc(100% + 3px)}"
+        "#metrics{font-size:calc(1ex + 2ch + 1px)}"
+        "#number{line-height:calc(1em / 10px)}"
+        "#number span{font-size:10px}"
+        "#bad{width:77px;width:calc(1px + 1)}"
+        "#vars{--a:10px;--sum:10px + 20px;width:calc(var(--a) + var(--a) + var(--sum))}"
+        "#fallback{width:calc(var(--missing, 20px + 10px) + 5px)}"
+        "#cycle{--loop:var(--loop,11px);width:calc(var(--loop,19px) + 1px)}"
+        "#invalidvar{--bad:1px + 1;width:77px;width:calc(var(--bad))}"
+        "#background{width:200px;height:100px;background:url(test) no-repeat;"
+        "background-size:calc(50% - 10px) max(10px,20%);background-position:calc(50% + 5px) 0}"
+        "#gradient{width:200px;height:20px;background:linear-gradient(to right,red calc(50% - 10px),blue 100%)}"
+        "</style><div id=host><div id=box></div><div id=font>x</div><div id=metrics></div>"
+        "<div id=number><span>x</span></div>"
+        "<div id=bad></div><div id=vars></div><div id=fallback></div><div id=cycle></div><div "
+        "id=invalidvar></div></div>"
+        "<div id=background></div><div id=gradient></div>",
+        &container);
+    const auto box = doc->root()->select_one("#box");
+    doc->render(300);
+    ok &= check(box && near(box->get_placement().width.value(), 280) &&
+                    near(box->get_placement().height.value(), 100) && near(box->get_placement().x.value(), 2),
+                "content dimensions and padding/border/margin offsets");
+    doc->render(400);
+    ok &= check(box && near(box->get_placement().width.value(), 380) && near(box->get_placement().x.value(), 3),
+                "percentage calculations re-evaluate on render");
+    const auto font  = doc->root()->select_one("#font");
+    ok              &= check(font && near(font->css().get_font_size().value(), 12) &&
+                                 near(font->css().line_height().computed_value.value(), 15),
+                             "font percentages use inherited font size; line height uses current font size");
+    const auto font_metrics_probe = doc->root()->select_one("#metrics");
+    ok &= check(font_metrics_probe && near(font_metrics_probe->css().get_font_size().value(), 21),
+                "font-size calculations use parent x-height and character metrics, not just its font size");
+    const auto number  = doc->root()->select_one("#number span");
+    ok                &= check(number && near(number->css().line_height().computed_value.value(), 20),
+                               "calculated unitless line height inherits as a multiplier");
+    const auto bad     = doc->root()->select_one("#bad");
+    ok &= check(bad && near(bad->get_placement().width.value(), 77), "invalid calculations preserve the cascade");
+    const auto vars     = doc->root()->select_one("#vars");
+    const auto fallback = doc->root()->select_one("#fallback");
+    ok &=
+        check(vars && near(vars->get_placement().width.value(), 50), "repeated variables and expression substitution");
+    ok &= check(fallback && near(fallback->get_placement().width.value(), 35), "math in variable fallbacks");
+    const auto cycle      = doc->root()->select_one("#cycle");
+    const auto invalidvar = doc->root()->select_one("#invalidvar");
+    ok &= check(cycle && near(cycle->get_placement().width.value(), 20), "cyclic variables use the consuming fallback");
+    ok &= check(invalidvar && near(invalidvar->get_placement().width.value(), 400),
+                "invalid-at-computed-value math uses the property's initial value, not an earlier declaration");
+
+    struct nested_layout
+    {
+        const char* display;
+        int         depth;
+    };
+    const nested_layout nested_layouts[] = {
+        {"block",                      12},
+        {"flex;flex-direction:column", 7 },
+        {"grid",                       7 },
+    };
+    for(const auto& layout : nested_layouts)
+    {
+        const auto measure_nested = [&](const char* property) {
+            std::string markup  = "<!doctype html><style>body{margin:0}div{display:";
+            markup             += layout.display;
+            if(property)
+            {
+                markup += ';';
+                markup += property;
+                markup += ":max-content";
+            }
+            markup += "}img{display:block}</style><div id=outer>";
+            for(int i = 0; i < layout.depth; ++i)
+            {
+                markup += "<div>";
+            }
+            markup += "<img src=test>";
+            for(int i = 0; i < layout.depth; ++i)
+            {
+                markup += "</div>";
+            }
+            markup                     += "</div>";
+            const auto nested_doc       = document::createFromString(markup.c_str(), &container);
+            container.image_size_calls  = 0;
+            nested_doc->render(100);
+            const auto nested = nested_doc->root()->select_one("#outer");
+            return std::make_pair(container.image_size_calls, nested ? nested->get_placement().height.value() : -1.0f);
+        };
+        const auto control = measure_nested(nullptr);
+        for(const auto* property : {"min-height", "max-height"})
+        {
+            const auto feature = measure_nested(property);
+            const auto limit   = std::max(64, control.first * 4);
+            if(feature.first > limit)
+            {
+                std::cerr << "image measurements: " << feature.first << ", limit: " << limit << '\n';
+            }
+            ok &= check(control.second >= 0 && near(feature.second, control.second) && feature.first <= limit,
+                        std::string("nested intrinsic ") + property + " measurement: " + layout.display);
+        }
+    }
+
+    doc->draw(0, 0, 0, nullptr);
+    ok &= check(near(container.image_box.width.value(), 90) && near(container.image_box.height.value(), 20),
+                "background size uses the background positioning area");
+    ok &= check(container.stops.size() == 3 && near(container.stops[1].offset, 0.45f),
+                "gradient stops resolve mixed percentages against the gradient line");
+
+    const auto layouts = document::createFromString(
+        "<!doctype html><style>body{margin:0}.flex{display:flex;width:300px}.flex div{height:10px}"
+        "#flexitem{flex:0 0 calc(50% - 10px)}"
+        ".grid{display:grid;width:300px;grid-template-columns:calc(50% - 10px) 1fr;column-gap:calc(5% + 5px)}"
+        ".grid div{height:10px}"
+        ".repeat{display:grid;width:300px;grid-template-columns:repeat(auto-fit,calc(25% - 5px));gap:10px}"
+        ".repeat div{height:10px}"
+        ".floor{display:grid;width:100px;grid-template-columns:"
+        "repeat(auto-fit,minmax(calc(100% - 10px),calc(100% - 100px)))}.floor div{height:50px}"
+        "#indefinite{height:calc(50% + 10px)}#indefinite div{height:30px}"
+        "table{border-spacing:0;width:300px}td{padding:0;height:10px}"
+        "#cell{width:calc(50% - 10px)}"
+        "#rowgap{display:grid;width:100px;row-gap:calc(10px + 0%)}#rowgap div{height:10px}"
+        "#shorthand{--g:20px;margin:0 var(--g) 5px;height:10px}"
+        "</style><div class=flex><div id=flexitem></div></div>"
+        "<div class=grid><div id=grid1></div><div id=grid2></div></div>"
+        "<div class=repeat><div id=repeat1></div><div id=repeat2></div><div></div><div></div></div>"
+        "<div class=floor><div></div><div id=floor2></div></div>"
+        "<div id=indefinite><div></div></div>"
+        "<table><tr><td id=cell></td><td></td></tr></table>"
+        "<div id=rowgap><div></div><div></div></div><div id=shorthand></div>",
+        &container);
+    layouts->render(800);
+    const auto flexitem    = layouts->root()->select_one("#flexitem");
+    const auto grid1       = layouts->root()->select_one("#grid1");
+    const auto grid2       = layouts->root()->select_one("#grid2");
+    const auto repeat2     = layouts->root()->select_one("#repeat2");
+    const auto indefinite  = layouts->root()->select_one("#indefinite");
+    const auto cell        = layouts->root()->select_one("#cell");
+    const auto floor2      = layouts->root()->select_one("#floor2");
+    ok                    &= check(flexitem && near(flexitem->get_placement().width.value(), 140), "mixed flex basis");
+    ok &= check(grid1 && grid2 && near(grid1->get_placement().width.value(), 140) &&
+                    near(grid2->get_placement().x.value(), 160) && near(grid2->get_placement().width.value(), 140),
+                "grid tracks and mixed percentage gaps");
+    ok &= check(repeat2 && near(repeat2->get_placement().x.value(), 80), "calc tracks in grid auto-repeat");
+    const auto floor      = layouts->root()->select_one(".floor");
+    ok                   &= check(floor2 && floor && near(floor2->get_placement().x.value(), 0) &&
+                                      near((floor2->get_placement().y - floor->get_placement().y).value(), 50),
+                                  "auto-repeat floors its definite maximum by its definite minimum");
+    ok                   &= check(indefinite && near(indefinite->get_placement().height.value(), 30),
+                                  "percentage-dependent height stays auto in an indefinite containing block");
+    ok                   &= check(cell && near(cell->get_placement().width.value(), 140), "mixed table cell sizing");
+    const auto rowgap     = layouts->root()->select_one("#rowgap");
+    const auto shorthand  = layouts->root()->select_one("#shorthand");
+    ok                   &= check(rowgap && near(rowgap->get_placement().height.value(), 30),
+                                  "indefinite row gaps keep the fixed part of a mixed percentage calculation");
+    ok                   &= check(shorthand && near(shorthand->get_placement().x.value(), 20) &&
+                                      near(shorthand->get_placement().width.value(), 760),
+                                  "variables in non-grid shorthands expand into their longhands");
+
+    const auto root_font = document::createFromString("<style>html{font-size:calc(1rem + 4px)}</style>", &container);
+    ok &= check(near(root_font->root()->css().get_font_size().value(), 20), "root font rem uses the initial font size");
+    const auto initial_metrics =
+        document::createFromString("<style>html{font-size:calc(1ex + 1ch + 4px)}</style>", &container);
+    ok &= check(near(initial_metrics->root()->css().get_font_size().value(), 16),
+                "root font calculations use the initial font's actual x-height and character metrics");
+    container.viewport_width = 400;
+    const auto viewport_doc  = document::createFromString(
+        "<style>body{margin:0}div{width:calc(100vw / 20px * 1em)}</style><div id=viewport></div>", &container);
+    viewport_doc->render(400);
+    const auto viewport  = viewport_doc->root()->select_one("#viewport");
+    ok                  &= check(viewport && near(viewport->get_placement().width.value(), 320),
+                                 "typed viewport ratios resolve before length multiplication");
+    const auto overflow  = document::createFromString(
+        "<style>div{line-height:calc(infinity)}span{font-size:10px}</style><div><span id=huge></span></div>",
+        &container);
+    const auto huge  = overflow->root()->select_one("#huge");
+    ok              &= check(huge && std::isfinite(huge->css().line_height().computed_value.value()) &&
+                                 huge->css().line_height().computed_value > 1000000_px,
+                             "inherited non-finite calculated number values cannot overflow line-height geometry");
+
+    std::string nested_flex =
+        "<!doctype html><style>body{margin:0}.row{display:flex}.column{display:flex;flex-direction:column}"
+        "img{display:block;width:10px;height:10px}</style>";
+    for(int depth = 0; depth < 10; ++depth)
+    {
+        nested_flex += depth % 2 == 0 ? "<div class=row>" : "<div class=column>";
+    }
+    nested_flex += "<img id=nested-image src=test>";
+    for(int depth = 0; depth < 10; ++depth)
+    {
+        nested_flex += "</div>";
+    }
+    const auto nested          = document::createFromString(nested_flex, &container);
+    container.image_size_calls = 0;
+    nested->render(800);
+    ok &= check(container.image_size_calls < 128, "nested flex does not repeatedly measure the same image subtree");
+    const auto nested_image  = nested->root()->select_one("#nested-image");
+    ok                      &= check(nested_image && near(nested_image->get_placement().height.value(), 10),
+                                     "reusing nested flex measurements preserves image height");
+
+    const auto stretch = document::createFromString(
+        "<!doctype html><style>body{margin:0}.row{display:flex;width:300px}"
+        ".item{flex:1}.peer{width:20px;height:80px}.percent{height:50%}"
+        ".column{display:flex;flex-direction:column;width:150px}"
+        ".natural{height:30px}.relative{position:relative;top:3px}"
+        "#bounded{display:flex;flex-direction:column;min-height:100px}"
+        "#growing{flex-grow:1;height:10px}"
+        "</style><div class=row><div class=item id=stretched><div class=percent id=percent></div></div>"
+        "<div class=peer></div></div><div class=column><div id=column-item>"
+        "<div class=natural></div><div class=percent id=column-percent></div></div></div>"
+        "<div class=row><div id=bounded><div id=growing></div></div></div>"
+        "<div style='width:120px;line-height:20px'><span class=relative id=relative>"
+        "one <span style='vertical-align:top'>two three four five</span> six seven eight</span></div>",
+        &container);
+    stretch->render(800);
+    const auto stretched          = stretch->root()->select_one("#stretched");
+    const auto percent            = stretch->root()->select_one("#percent");
+    const auto column_percent     = stretch->root()->select_one("#column-percent");
+    const auto relative           = stretch->root()->select_one("#relative");
+    const auto growing            = stretch->root()->select_one("#growing");
+    ok                           &= check(stretched && percent && near(stretched->get_placement().height.value(), 80) &&
+                                              near(percent->get_placement().height.value(), 40),
+                                          "stretch still establishes a definite percentage height");
+    ok                           &= check(column_percent && near(column_percent->get_placement().height.value(), 15),
+                                          "column final layout still resolves percentage descendants");
+    ok                           &= check(growing && near(growing->get_placement().height.value(), 100),
+                                          "stretch still redistributes space inside a min-height-clamped column");
+    const auto relative_position  = relative->get_placement();
+    stretch->render(400);
+    stretch->render(800);
+    ok &= check(near(percent->get_placement().height.value(), 40) &&
+                    near(column_percent->get_placement().height.value(), 15) &&
+                    near(relative->get_placement().x.value(), relative_position.x.value()) &&
+                    near(relative->get_placement().y.value(), relative_position.y.value()) &&
+                    near(relative->get_placement().height.value(), relative_position.height.value()),
+                "repeated layout and resizing preserve percentage heights and relative inline positions");
+
+    // Flex measures items several times; descendants of reused layouts must end up at the final layout.
+    const auto reused = document::createFromString(
+        "<!doctype html><style>body{margin:0}.row{display:flex}.column{display:flex;flex-direction:column}"
+        "table{border-spacing:0}td{padding:0;vertical-align:middle}"
+        ".tall{width:10px;height:40px}.box{width:10px;height:10px}.abs{position:absolute;left:5px;bottom:7px}"
+        "</style><div class=row><div class=column><div class=row><div style='flex:1'><table><tr>"
+        "<td><div class=tall></div></td><td><div class=box id=middle></div></td><td style='vertical-align:bottom'><div "
+        "class=box id=bottom></div></td>"
+        "</tr></table></div><div class=box></div></div></div></div>"
+        "<div class=row><div class=column><div class=row><div style='flex:1;position:relative;height:50px'>"
+        "<div class='box abs' id=absolute></div></div></div></div></div>",
+        &container);
+    const auto reused_middle   = reused->root()->select_one("#middle");
+    const auto reused_bottom   = reused->root()->select_one("#bottom");
+    const auto reused_absolute = reused->root()->select_one("#absolute");
+    for(const int width : {800, 200, 800})
+    {
+        reused->render(width);
+        ok &= check(reused_middle && near(reused_middle->get_placement().y.value(), 15) && reused_bottom &&
+                        near(reused_bottom->get_placement().y.value(), 30),
+                    "table cell vertical alignment survives reused flex layouts");
+        ok &= check(reused_absolute && near(reused_absolute->get_placement().x.value(), 5) &&
+                        near(reused_absolute->get_placement().y.value(), 73),
+                    "absolute descendants of reused flex layouts use the final containing block");
+    }
+
+    {
+        math_container positioned_container;
+        const auto     positioned =
+            document::createFromString("<!doctype html><style>body{margin:0}"
+                                       "#relative{position:relative;left:20px;top:30px;width:300px;height:120px}"
+                                       "#absolute{position:absolute;left:10px;top:15px;width:100px;height:80px}"
+                                       "#fixed{position:fixed;left:50%;top:7px;width:40px;height:20px}"
+                                       "#inside{position:absolute;left:50%;top:0;width:10px;height:10px}"
+                                       "</style><div id=relative><div><div id=absolute><div><div id=fixed>"
+                                       "<div><div id=inside></div></div></div></div></div></div></div>",
+                                       &positioned_container);
+        const auto absolute  = positioned->root()->select_one("#absolute");
+        const auto fixed     = positioned->root()->select_one("#fixed");
+        const auto inside    = positioned->root()->select_one("#inside");
+        ok                  &= check(absolute && fixed && inside, "positioned test elements exist");
+        if(absolute && fixed && inside)
+        {
+            const auto absolute_render = absolute->get_render_item();
+            const auto fixed_render    = fixed->get_render_item();
+            const auto inside_render   = inside->get_render_item();
+            for(const int width : {800, 400, 800})
+            {
+                positioned_container.viewport_width = width;
+                positioned->render(width);
+                ok &= check(near(absolute->get_placement().x.value(), 30) &&
+                                near(absolute->get_placement().y.value(), 45) &&
+                                near(fixed->get_placement().x.value(), width / 2.0f) &&
+                                near(inside->get_placement().x.value(), width / 2.0f + 20),
+                            "nested positioned elements retain their containing blocks across resizing");
+            }
+            ok &= check(absolute_render && fixed_render && inside_render, "positioned test renderers exist");
+            if(absolute_render && fixed_render && inside_render)
+            {
+                // Sentinel positions reveal whether each nested element was processed.
+                absolute_render->pos().x            = 77_px;
+                inside_render->pos().x              = 88_px;
+                positioned_container.viewport_width = 600;
+                positioned->render(600, render_fixed_only);
+                position::vector fixed_boxes;
+                positioned->get_fixed_boxes(fixed_boxes);
+                ok &= check(absolute_render->pos().x == 77_px && inside_render->pos().x == 88_px &&
+                                near(fixed->get_placement().x.value(), 300) && fixed_boxes.size() == 1,
+                            "fixed-only layout traverses excluded ancestors without relaying out nested absolutes");
+
+                fixed_render->pos().x = 123_px;
+                positioned->root_render()->render_positioned(render_no_fixed);
+                ok &= check(absolute_render->pos().x == 10_px && fixed_render->pos().x == 123_px &&
+                                inside_render->pos().x == 20_px,
+                            "no-fixed layout skips nested fixed boxes but reaches their absolute descendants");
+                positioned->render(600, render_no_fixed);
+                positioned->get_fixed_boxes(fixed_boxes);
+                ok &= check(fixed_boxes.empty(), "no-fixed document layout clears fixed-box bookkeeping");
+            }
+        }
+    }
+    {
+        math_container changing_container;
+        const auto     changing = document::createFromString(
+            "<style>body{margin:0}#fixed{position:fixed;left:1px;top:2px;width:10px;height:10px}"
+            "@media(max-width:500px){#fixed{display:none}}</style><div id=fixed></div>",
+            &changing_container);
+        position::vector fixed_boxes;
+        changing->render(800);
+        changing->get_fixed_boxes(fixed_boxes);
+        ok                                &= check(fixed_boxes.size() == 1, "fixed layout registers its redraw bounds");
+        changing_container.viewport_width  = 400;
+        changing->media_changed();
+        changing->render(400);
+        changing->get_fixed_boxes(fixed_boxes);
+        ok &= check(fixed_boxes.empty(), "removing the last fixed box clears stale redraw bounds");
+
+        const auto relatives = document::createFromString(
+            "<style>div{position:relative}</style><div><div><div></div></div></div>", &changing_container);
+        relatives->render(400);
+        changing_container.viewport_calls = 0;
+        relatives->root_render()->render_positioned();
+        ok &= check(changing_container.viewport_calls == 1, "positioned traversal reads the viewport once");
+    }
+    {
+        grid_test_container direction_container;
+        const auto          directional = document::createFromString(
+            "<!doctype html><style>body{margin:0}.row{display:flex;width:100px;height:20px}"
+            ".row>i{display:block;width:20px;height:10px;flex:none}"
+            "#group{direction:rtl;--pair:5px 13px;--dir:RTL;--border:4px solid red}"
+            "#probe{margin-left:2px;margin-inline:var(--pair);margin-right:7px;"
+            "padding-left:1px;padding-inline-start:8px;border-inline-start:4px solid #123456;"
+            "inset-inline-start:3px}"
+            "#important{padding-right:3px!important;padding-inline-start:8px}"
+            "#logical-important{margin-inline-start:5px!important;margin-right:9px}"
+            "#variable-border{border-inline-start:var(--border);border-right-color:blue}"
+            "#invalid-border{border-right:6px solid red;border-inline-start:var(--missing)}"
+            "#source{direction:rtl;margin-left:3px;margin-right:11px}"
+            "#inherit{direction:ltr;margin-inline:inherit}</style>"
+            "<div id=group><div id=probe></div><div id=important></div><div id=logical-important></div>"
+            "<div id=variable-border></div><div id=invalid-border></div>"
+            "<div class=row><i id=inherited></i></div>"
+            "<div class=row style='direction:initial'><i id=initial></i></div>"
+            "<div class=row style='direction:unset'><i id=unset></i></div>"
+            "<div class=row dir=LTR><i id=attr></i></div>"
+            "<div class=row dir=RTL style='direction:ltr'><i id=override></i></div>"
+            "<div class=row style='direction:ltr;direction:invalid'><i id=invalid></i></div>"
+            "<div class=row style='direction:var(--dir)'><i id=variable></i></div>"
+            "<div class=row style='direction:var(--missing)'><i id=invalid-variable></i></div>"
+            "<div class=row dir=auto><i id=auto></i></div>"
+            "</div><div id=source><div id=inherit></div></div><img id=direction-image dir=RTL>",
+            &direction_container);
+        directional->render(800);
+        const auto probe             = directional->root()->select_one("#probe");
+        const auto important         = directional->root()->select_one("#important");
+        const auto logical_important = directional->root()->select_one("#logical-important");
+        const auto variable_border   = directional->root()->select_one("#variable-border");
+        const auto invalid_border    = directional->root()->select_one("#invalid-border");
+        const auto inherit           = directional->root()->select_one("#inherit");
+        const auto inherited         = directional->root()->select_one("#inherited");
+        const auto initial           = directional->root()->select_one("#initial");
+        const auto unset             = directional->root()->select_one("#unset");
+        const auto attr              = directional->root()->select_one("#attr");
+        const auto override          = directional->root()->select_one("#override");
+        const auto invalid           = directional->root()->select_one("#invalid");
+        const auto variable          = directional->root()->select_one("#variable");
+        const auto invalid_variable  = directional->root()->select_one("#invalid-variable");
+        const auto automatic         = directional->root()->select_one("#auto");
+        const auto image             = directional->root()->select_one("#direction-image");
+        ok &= check(probe && important && logical_important && variable_border && invalid_border && inherit &&
+                        inherited && initial && unset && attr && override && invalid && variable && invalid_variable &&
+                        automatic && image,
+                    "direction test elements exist");
+        if(probe && important && logical_important && variable_border && invalid_border && inherit && inherited &&
+           initial && unset && attr && override && invalid && variable && invalid_variable && automatic && image)
+        {
+            const auto& css = probe->css();
+            ok &= check(near(css.get_margins().left.val(), 13) && near(css.get_margins().right.val(), 7) &&
+                            near(css.get_padding().left.val(), 1) && near(css.get_padding().right.val(), 8) &&
+                            near(css.get_borders().right.width.val(), 4) && near(css.get_offsets().right.val(), 3),
+                        "RTL logical properties preserve variable shorthand and physical cascade order");
+            ok &= check(near(important->css().get_padding().right.val(), 3),
+                        "an important physical property wins over a later logical property");
+            ok &= check(near(logical_important->css().get_margins().right.val(), 5),
+                        "an important logical property wins over a later physical property");
+            ok &= check(near(variable_border->css().get_borders().right.width.val(), 4) &&
+                            variable_border->css().get_borders().right.style == border_style_solid &&
+                            variable_border->css().get_borders().right.color == web_color(0, 0, 255),
+                        "a logical border variable preserves a later physical longhand");
+            ok &= check(invalid_border->css().get_borders().right.style == border_style_none,
+                        "an invalid logical border variable resets every side longhand");
+            ok &= check(near(inherit->css().get_margins().left.val(), 3) &&
+                            near(inherit->css().get_margins().right.val(), 11),
+                        "logical inheritance uses the parent's corresponding physical sides");
+            ok &= check(inherited->css().get_direction() == css_direction_rtl &&
+                            initial->css().get_direction() == css_direction_ltr &&
+                            unset->css().get_direction() == css_direction_rtl &&
+                            attr->css().get_direction() == css_direction_ltr &&
+                            override->css().get_direction() == css_direction_ltr &&
+                            invalid->css().get_direction() == css_direction_ltr &&
+                            variable->css().get_direction() == css_direction_rtl &&
+                            invalid_variable->css().get_direction() == css_direction_rtl &&
+                            automatic->css().get_direction() == css_direction_rtl &&
+                            image->css().get_direction() == css_direction_rtl,
+                        "direction inherits, resets, and respects HTML attributes and CSS precedence");
+            ok &= check(inherited->get_placement().x == 80_px && initial->get_placement().x == 0_px &&
+                            unset->get_placement().x == 80_px && attr->get_placement().x == 0_px &&
+                            override->get_placement().x == 0_px && invalid->get_placement().x == 0_px &&
+                            variable->get_placement().x == 80_px && invalid_variable->get_placement().x == 80_px &&
+                            automatic->get_placement().x == 80_px,
+                        "inherited and overridden direction controls flex item placement");
+        }
+
+        const auto axes =
+            document::createFromString("<style>body{margin:0}.flex{display:flex;direction:rtl;width:100px;height:20px}"
+                                       ".reverse{flex-direction:row-reverse}.column{flex-direction:column}"
+                                       "i{display:block;flex:none;width:20px;height:10px}"
+                                       "#row-start{justify-content:start}#row-end{justify-content:end}"
+                                       "#column-start{align-items:start}#column-self{align-items:self-start}"
+                                       "#column-self i{direction:ltr}#positioned{position:relative}"
+                                       "#relative{position:relative;inset-inline:3px 7px}"
+                                       "#absolute{position:absolute;left:5px;right:7px}</style>"
+                                       "<div class='flex reverse' id=row-start><i id=a></i></div>"
+                                       "<div class='flex reverse' id=row-end><i id=b></i></div>"
+                                       "<div class='flex column' id=column-start><i id=c></i></div>"
+                                       "<div class='flex column' id=column-self><i id=d></i></div>"
+                                       "<div class='flex column'><i id=e></i></div>"
+                                       "<div class=flex id=positioned><i id=relative></i><i id=absolute></i></div>",
+                                       &direction_container);
+        axes->render(800);
+        const auto a        = axes->root()->select_one("#a");
+        const auto b        = axes->root()->select_one("#b");
+        const auto c        = axes->root()->select_one("#c");
+        const auto d        = axes->root()->select_one("#d");
+        const auto e        = axes->root()->select_one("#e");
+        const auto relative = axes->root()->select_one("#relative");
+        const auto absolute = axes->root()->select_one("#absolute");
+        ok &= check(a && b && c && d && e && a->get_placement().x == 80_px && b->get_placement().x == 0_px &&
+                        c->get_placement().x == 80_px && d->get_placement().x == 0_px && e->get_placement().x == 80_px,
+                    "flex logical alignment follows container and item direction independently of axis reversal");
+        ok &= check(relative && relative->get_placement().x == 77_px,
+                    "over-constrained RTL relative insets honor the right side");
+        ok &= check(absolute && absolute->get_placement().x == 73_px,
+                    "over-constrained RTL absolute insets honor the right side");
+
+        const auto flex_margins = document::createFromString(
+            "<style>body{margin:0}.flex{display:flex;flex-direction:column;direction:rtl;width:100px;height:20px}"
+            ".item{width:120px;height:10px}#left{margin-left:auto}#right{margin-right:auto}"
+            "#both{margin:auto}#fits{width:20px;margin:auto;align-self:flex-end}#fit-left{width:20px;margin-left:auto}"
+            "#fit-right{width:20px;margin-right:auto}#auto-width{width:auto;margin:auto}"
+            "#ltr,#reverse{margin:auto}.line{width:20px;height:20px;margin:auto}</style>"
+            "<div class=flex><div class=item id=left></div></div>"
+            "<div class=flex><div class=item id=right></div></div>"
+            "<div class=flex><div class=item id=both></div></div>"
+            "<div class=flex><div class=item id=fits></div></div>"
+            "<div class=flex><div class=item id=fit-left></div></div>"
+            "<div class=flex><div class=item id=fit-right></div></div>"
+            "<div class=flex><div class=item id=auto-width><div style='width:20px;height:10px'></div></div></div>"
+            "<div class=flex style='direction:ltr'><div class=item id=ltr></div></div>"
+            "<div class=flex style='flex-wrap:wrap-reverse'><div class=item id=reverse></div></div>"
+            "<div class=flex style='width:200px;flex-wrap:wrap'><div class=line id=line1></div>"
+            "<div class=line id=line2></div></div>",
+            &direction_container);
+        flex_margins->render(800);
+        const auto left       = flex_margins->root()->select_one("#left");
+        const auto right      = flex_margins->root()->select_one("#right");
+        const auto both       = flex_margins->root()->select_one("#both");
+        const auto fits       = flex_margins->root()->select_one("#fits");
+        const auto fit_left   = flex_margins->root()->select_one("#fit-left");
+        const auto fit_right  = flex_margins->root()->select_one("#fit-right");
+        const auto auto_width = flex_margins->root()->select_one("#auto-width");
+        const auto ltr        = flex_margins->root()->select_one("#ltr");
+        const auto reverse    = flex_margins->root()->select_one("#reverse");
+        const auto line1      = flex_margins->root()->select_one("#line1");
+        const auto line2      = flex_margins->root()->select_one("#line2");
+        ok &= check(left && right && both && fits && fit_left && fit_right && auto_width && ltr && reverse && line1 &&
+                        line2 && left->get_placement().x == -20_px && right->get_placement().x == -20_px &&
+                        both->get_placement().x == -20_px && fits->get_placement().x == 40_px &&
+                        fit_left->get_placement().x == 80_px && fit_right->get_placement().x == 0_px &&
+                        auto_width->get_placement().x == 40_px && ltr->get_placement().x == 0_px &&
+                        reverse->get_placement().x == 0_px && line1->get_placement().x == 140_px &&
+                        line2->get_placement().x == 40_px,
+                    "RTL column flex cross-axis auto margins handle fitting and overflowing items");
+    }
+    {
+        const auto lh_doc =
+            document::createFromString("<style>body{margin:0}.row{font-size:16px;line-height:1.5}"
+                                       "#margin{height:16px;margin-top:calc(8px + (1lh - 16px) / 2)}"
+                                       "#padding{height:0;padding-top:calc(1lh / 2)}</style>"
+                                       "<div class='row'><div id='margin'></div><div id='padding'></div></div>",
+                                       &container);
+        lh_doc->render(800);
+        const auto margin  = lh_doc->root()->select_one("#margin");
+        const auto padding = lh_doc->root()->select_one("#padding");
+        ok &= check(margin && padding && margin->get_placement().y == 12_px && padding->get_placement().y == 40_px,
+                    "line-height units should resolve against the element's computed line-height");
+        const auto rlh_doc = document::createFromString(
+            "<style>body{margin:0}html{font-size:16px}#root-line{height:16px;margin-top:calc(1rlh - 16px)}"
+            "</style><div id='root-line'></div>",
+            &container);
+        rlh_doc->render(800);
+        const auto root_line = rlh_doc->root()->select_one("#root-line");
+        ok &= check(root_line && root_line->get_placement().y == 0_px,
+                    "root line-height units should resolve against the root element's computed line-height");
+    }
+    {
+        const auto shrink_doc = document::createFromString(
+            "<style>body{margin:0;font-size:16px}.steps{display:inline-block}"
+            ".page{display:inline-flex;height:32px;min-width:32px;padding:8px 6px;margin-right:4px;"
+            "line-height:1}</style>"
+            "<div class='steps' id='steps'><span class='page'>Previous</span>"
+            "<span class='page' id='second'>1</span></div>",
+            &container);
+        shrink_doc->render(800);
+        const auto steps  = shrink_doc->root()->select_one("#steps");
+        const auto second = shrink_doc->root()->select_one("#second");
+        ok &= check(steps && second && steps->get_placement().width == 128_px &&
+                        steps->get_placement().height == 48_px && second->get_placement().x == 86_px,
+                    "inline-flex min-width boxes should not shrink their inline-block container below the used width");
+    }
+    ok &= image_id_tests();
+    ok &= element_dispatch_tests();
+    return ok ? 0 : 1;
+}

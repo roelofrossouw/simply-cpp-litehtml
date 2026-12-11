@@ -9,6 +9,38 @@ To use litehtml, you need some easy steps:
 
 The first step to integrate litehtml into your application is implementing abstract class [litehtml::document_container](document_container.md). This class draws the HTML elements and performs some actions depended on the platform.
 
+## Custom element and renderer behavior
+
+The engine dispatches specialized behavior through virtual functions rather than
+runtime downcasts. A custom element returned by `document_container::create_element`
+can implement the relevant hooks in [element.h](../include/litehtml/element.h):
+
+- `append_form_fields(fields, submitted)`, `reset()`, and `is_submit_control()`
+  participate in form collection and reset. The form skips disabled controls;
+  submit controls append their fields only when `submitted` is true.
+- `submit_form(submitter)` returns whether submission was handled. The default
+  returns false; `el_form` delegates to its existing `submit()` method.
+- `uncheck_radio(name)` clears a matching checked radio and reports whether it
+  changed.
+- `get_option_data()` returns an optional option description; `set_selected()`
+  changes selection, which `is_checked()` reports. No description means the
+  element is not an option, regardless of its tag name.
+  `get_option_group_label()` defaults to the `label` attribute.
+- `get_custom_property()` and `get_quotes()` supply inherited values.
+  `set_svg_source()` receives parsed SVG markup, and `resolve_quotes()` updates
+  generated quote content and nesting depth.
+
+Ordinary elements retain unsupported/no-op defaults. Existing built-in control
+helpers such as `create_form_field()`, `form_fields()`, and `el_form::submit()`
+remain available.
+
+Custom renderers can override the subgrid, margin-collapse, and line-fragmentation
+hooks in [render_item.h](../include/litehtml/render_item.h). `set_grid_axes()`
+receives a synchronous axis factory; do not retain it after the call.
+
+These virtual interfaces change class vtables. Rebuild the library and downstream
+consumers together; they are not binary-compatible with earlier builds.
+
 ## Loading HTML page
 
 To load HTML page you have to call **litehtml::document::createFromString** function. This function creates the litehtml::document object from the HTML string. The HTML string must be in UTF-8 encoding. The function has the following signature:
@@ -96,6 +128,72 @@ First, you render document with the maximum possible width and ```document::rend
 
 You can use this technique to show HTML tooltips in your application or to create the HTML widgets.
 
+## Re-rendering
+
+```document::render``` lays the document out every time it is called. Laying out a large document
+is expensive, and a widget resize that keeps the render width does not change the layout at all.
+For those cases litehtml offers ```document::render_if_needed```:
+
+```cpp
+pixel_t render_if_needed(pixel_t max_width, render_type rt = render_all);
+```
+
+It has the same signature and return value as ```render``` (the best width), but it returns the
+result of the previous render when the render width, the viewport height and the layout state are
+unchanged. Otherwise it renders exactly like ```render```. Only complete renders are reusable, so
+a ```render_type``` other than ```render_all``` is always executed:
+
+```cpp
+// in a resize handler: only the window geometry changed
+m_doc->render_if_needed(window_width);
+```
+
+The render is repeated when:
+
+* the render width or the viewport height (```document_container::get_viewport```) changed;
+* a style change that affects the layout happened, for example through ```on_mouse_over```,
+  ```on_lbutton_down```, ```set_focus``` or ```update_focused``` (paint-only changes are redrawn
+  through the redraw callbacks and do not need a new layout);
+* the media features or the language changed (```media_changed```, ```lang_changed```) and the
+  styles had to be re-applied - this also rebuilds the render tree;
+* a table resolved different collapsed borders, because the intrinsic sizes of its cells depend
+  on them;
+* the layout cache was invalidated with ```document::invalidate_layout_cache()```, for example
+  because an image used by the layout finished loading.
+
+The shortcuts rely on litehtml knowing about the change. If your application modifies the element
+tree directly (for example with ```element::set_attr``` followed by ```refresh_styles```), the
+document cannot see it: call ```render``` instead of ```render_if_needed```, or use the document
+functions listed above, which track the changes for you.
+
+```render``` itself reuses the intrinsic sizes cached by the previous render, so a change litehtml
+cannot observe must also be announced with ```document::invalidate_layout_cache()```:
+
+```cpp
+void invalidate_layout_cache();
+```
+
+It marks the cached intrinsic sizes and the last render state stale, so the next ```render```
+recomputes the intrinsic sizes and the next ```render_if_needed``` cannot return the previous
+result. Call it for changes made outside litehtml's update functions; the most common case is an
+image used by the layout that finished loading asynchronously. Replaced elements are sized from
+the decoded image dimensions, and without the invalidation floats, inline blocks, table cells and
+flex items keep the dimensions of the previous render. A lazily loaded image that was laid out as
+0x0, for example, leaves zero-width floats that all overlap and hide each other:
+
+```cpp
+// the image requested with redraw_on_ready=false is decoded now
+m_doc->invalidate_layout_cache();
+m_doc->render(window_width);
+```
+
+A redraw-only image (```redraw_on_ready=true```, for example a CSS background) does not change the
+layout: update it and redraw. Style, DOM (through the document functions above), media and font
+changes invalidate the cache themselves. See [Images](#images) for the container side.
+
+```render``` always lays the document out again, so it is also the right call when you measure or
+profile the layout itself.
+
 ## Scrolling and Clipping
 
 Scrolling of html document is released via x,y parameters of the document::draw function. For example, if you want to scroll document on 50px horizontally and 100px vertically:
@@ -107,7 +205,9 @@ Note, the ```x``` and ```y``` parameters are screen relative. The ```clip``` par
 
 ## Scrolling of the internal elements
 
-The content of a block can be scrolled when element has CSS property ```overflow: auto``` or ```overflow: scroll```. To make this possible call ```document::on_scroll``` function:
+`document::on_scroll` scrolls a block in each axis whose computed overflow is `auto` or `scroll`.
+The existing `element::h_scroll` and `element::v_scroll` functions also allow programmatic scrolling
+on a `hidden` axis. Neither path scrolls a `visible` or `clip` axis.
 ```cpp
 std::vector<scroll_values> on_scroll(pixel_t dx, pixel_t dy, pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y) const;
 ```
@@ -140,6 +240,7 @@ bool litehtml::document::on_mouse_over( pixel_t x,
                                         pixel_t y,
                                         pixel_t client_x,
                                         pixel_t client_y,
+                                        mouse_modifiers modifiers,
                                         const std::function<void(const litehtml::position&)>& redraw_box );
 bool litehtml::document::on_mouse_leave( pixel_t x, 
                                          pixel_t y,
@@ -150,12 +251,20 @@ bool litehtml::document::on_lbutton_down( pixel_t x,
                                          pixel_t y,
                                          pixel_t client_x,
                                          pixel_t client_y,
+                                         mouse_modifiers modifiers,
                                          const std::function<void(const litehtml::position&)>& redraw_box );
 bool litehtml::document::on_lbutton_up( pixel_t x, 
                                         pixel_t y,
                                         pixel_t client_x,
                                         pixel_t client_y,
+                                        mouse_modifiers modifiers,
                                         const std::function<void(const litehtml::position&)>& redraw_box );
+bool litehtml::document::on_lbutton_double_click( pixel_t x,
+                                                  pixel_t y,
+                                                  pixel_t client_x,
+                                                  pixel_t client_y,
+                                                  mouse_modifiers modifiers,
+                                                  const std::function<void(const litehtml::position&)>& redraw_box );
 bool litehtml::document::on_mouse_leave( pixel_t x, 
                                          pixel_t y,
                                          pixel_t client_x,
@@ -163,15 +272,191 @@ bool litehtml::document::on_mouse_leave( pixel_t x,
                                          const std::function<void(const litehtml::position&)>& redraw_box );
 ```
 
+The ```mouse_modifiers``` argument is a bitmask of the keyboard modifiers held during the event
+(```mouse_modifier_none```, ```mouse_modifier_shift```, ```mouse_modifier_ctrl```). The compatibility overloads
+without the argument forward with no modifiers.
+
+Over selectable text the document calls ```document_container::set_cursor``` with ```"text"``` unless a CSS
+```cursor``` was specified (links keep ```"pointer"```).
+
 All these functions accept the ```redraw_box``` function to be called when you need to redraw some part of the document.
 The parameter of the ```redraw_box``` is the rectangle that you need to redraw. Functions call ```redraw_box``` multiple
 times if you need to redraw several rectangles. Please note, you should queue the redraw of the rectangles and call the
 actual redraw after functions are called.
 
+A style change that affects layout is applied before the functions return. The document is laid out again, and the
+changed element is reported both with the boxes it had before the change and with the boxes it has afterwards. So it is
+normal to receive overlapping rectangles for the same element; they do not need to be merged, just repainted.
+
 All functions returns the ```bool``` to indicate that you have to redraw something. Also note the ```x``` and ```y```
 are relative to the HTML layout. So ```0,0``` is the top-left corner.
 The parameters ```client_x``` and ```client_y``` are the mouse position in the client area (draw area). These parameters
 are used to handle the elements with **fixed** position.
+
+## Text selection
+
+litehtml implements word-level text selection over the text elements of the document. The text nodes are split into
+words by `document_container::split_text`, so every selectable word is one `el_text` element; whitespace between the
+selected words is part of the selection.
+
+Mouse behavior:
+
+* a plain left click clears the previous selection and stores the clicked word as the anchor; dragging selects the
+  word range between the anchor and the word under the cursor;
+* a double click (`document::on_lbutton_double_click`) selects the word under the cursor;
+* Shift+click extends the selection from the current anchor; Ctrl is accepted in `mouse_modifiers` but does not change
+  the selection behavior yet;
+* clicking outside text clears the selection;
+* the selection is finished on `on_lbutton_up` (or cancelled with `on_button_cancel`).
+
+Containers are notified through three callbacks (all have empty default implementations):
+`document_container::on_selection_start()`, `on_selection_change()` and `on_selection_end()`.
+
+The selected text can be read and changed programmatically:
+```cpp
+std::string litehtml::document::get_selection() const;
+bool litehtml::document::select_all_text( const std::function<void(const litehtml::position&)>& redraw_box = nullptr );
+bool litehtml::document::clear_selection( const std::function<void(const litehtml::position&)>& redraw_box = nullptr );
+bool litehtml::document::is_selected( const litehtml::element* el ) const;
+```
+`get_selection` returns plain text: words are separated by single spaces, `<br>` and block boundaries become `'\n'`.
+`select_all_text` is what a browser should call for Ctrl+A. Both functions return whether the selection changed and call
+`redraw_box` for the area to repaint.
+
+Selection can be disabled for content that must not be selectable:
+```cpp
+void litehtml::document::allow_selection( bool allow );
+```
+Selection is enabled by default. Disabling clears the current selection (reported through `on_selection_change`) and stops
+clicks, dragging, double click and `select_all_text`; the text cursor is not shown over text while selection is disabled.
+
+Selected text is painted from the `::selection` pseudo-element. Only `color`, `background-color` and `text-decoration`
+apply to `::selection`; other declarations are ignored. Universal rules (`::selection`, `*::selection`) apply to the whole
+document and scoped rules such as `p::selection` apply to the matching subtree. The built-in stylesheet provides a default
+highlight (`background-color: #b4d5ff`), which author rules can override.
+
+## Keyboard navigation and focus
+
+litehtml keeps the focus state of the document and can move it in the sequential focus navigation order
+(Tab and Shift+Tab):
+```cpp
+std::optional<litehtml::position> litehtml::document::focus_next(
+    const std::function<void(const litehtml::position&)>& redraw_box);
+std::optional<litehtml::position> litehtml::document::focus_prev(
+    const std::function<void(const litehtml::position&)>& redraw_box);
+```
+
+Both functions focus the next/previous focusable element and return its document relative position. The position can be
+used to scroll the focused element into view. The value is empty when the document has no focusable elements. Like the
+mouse functions, they accept the ```redraw_box``` callback, which is called for the areas that need to be repainted when
+the focus state changes the element styles.
+
+The sequential focus navigation order is:
+
+* elements with a positive ```tabindex```, in ascending order,
+* elements with ```tabindex="0"``` or without a ```tabindex``` (links with ```href```), in document order.
+
+Elements with a negative ```tabindex``` can be focused by a mouse click or programmatically, but are skipped by
+```focus_next```/```focus_prev```. Elements with ```display: none``` or ```visibility: hidden```, and elements inside a
+subtree with the ```inert``` attribute are skipped as well. The focus wraps around: Tab on the last element focuses the
+first one and Shift+Tab on the first element focuses the last one.
+
+By default only ```<a href>``` elements can be focused. Any element can be made focusable with the ```tabindex```
+attribute. Applications that create custom element types can override ```litehtml::element::can_be_focused()``` (the
+default implementation returns ```false```).
+
+The focus can also be changed programmatically:
+```cpp
+bool litehtml::document::set_focus(const std::shared_ptr<litehtml::element>& el,
+                                   bool focus_visible,
+                                   const std::function<void(const litehtml::position&)>& redraw_box);
+std::shared_ptr<litehtml::element> litehtml::document::get_focused_element() const;
+```
+**set_focus** focuses the element (```nullptr``` removes the focus) and returns whether the focus changed. The
+```redraw_box``` callback is called for the areas that need to be repainted. **focus_visible** controls the
+```:focus-visible``` pseudo class and should be ```true``` when the focus was moved with the keyboard.
+
+The document maintains the focus pseudo classes:
+
+* ```:focus``` matches the focused element.
+* ```:focus-visible``` matches the focused element when the focus was set by the keyboard, or when **set_focus** was
+  called with ```focus_visible = true```. A mouse focus does not match it.
+* ```:focus-within``` matches the focused element and all of its ancestors.
+
+```document::on_lbutton_down``` focuses the nearest focusable ancestor of the clicked element, without
+```:focus-visible```, and a click outside any focusable element removes the focus. The ```inert``` attribute makes an
+element and its descendants non-focusable and non-clickable.
+
+## Forms and controls
+
+litehtml creates form elements for `<form>`, `<input>` (button, checkbox, hidden, image, number,
+password, radio, reset, search, submit, text), `<textarea>`, `<select>`, `<option>`,
+`<optgroup>`, `<label>`, `<fieldset>`, `<legend>` and `<button>`. Default styles are part of the
+built-in master stylesheet.
+
+A `<button>` lays out both text and child elements as normal content, including whitespace,
+wrapping, line-height and generated content. Empty buttons have no fallback label or text-line
+height; `value` is used for submission, not display. Ordinary button content is centered vertically
+when it fits, while flex/grid buttons use their own alignment rules. See the HTML standard's
+[button rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#button-layout).
+
+Buttons, inputs, selects and textareas default to 13.333333px Arial unless styled by the author.
+The default button style approximates Chrome's Linux light theme. Its one-pixel painted border
+and extra padding reserve the same space as Chrome's native two-pixel border area (an empty button
+is 16 by 6 CSS pixels). Native painting and font rasterization remain container-dependent.
+Author styles override these defaults; button-like inputs retain their separate control rendering.
+
+Controls are focused with the same navigation as links. The container receives the control through
+[document_container::on_focus_change](document_container.md#on_focus_change) with its type and
+current data.
+
+When the user edits a control, the container applies the new state with:
+```cpp
+bool litehtml::document::update_focused(const litehtml::control_data& data,
+                                        const std::function<void(const litehtml::position&)>& redraw_box);
+```
+The payload is `bool` for checkbox/radio, `text_control_data` for text-like controls and
+`select_control_data` for select. The document updates the focused element, applies `:checked`
+or other state pseudo classes and calls `redraw_box` for the control. Value changes are also
+reported through [document_container::on_change](document_container.md#on_change).
+
+Text controls ask the container for the text state while drawing through
+[document_container::get_text_data](document_container.md#get_text_data). The control draws the
+text, selection and caret itself using the container drawing functions.
+
+Text-like `<input>` controls (`text`, `search`, `password`; not `number`) and `<textarea>` render
+their `placeholder` attribute while the value is empty. Placeholder text is paint-only: it creates no
+box and does not affect layout. It is styled through `::placeholder`, which the built-in stylesheet
+gives `color: darkgray`; author rules such as `input::placeholder { color: #757575 }` (including
+`:focus::placeholder`) override it. The control matches `:placeholder-shown` while the attribute is
+present and the value is empty.
+
+The select dropdown marker and the checkbox tick are drawn by the container through
+[document_container::draw_combobox_marker](document_container.md#draw_combobox_marker) and
+[document_container::draw_checkbox_marker](document_container.md#draw_checkbox_marker), so they do
+not depend on the control font containing those glyphs.
+
+A single-line select is a dropdown: a click calls
+[document_container::show_select_popup](document_container.md#show_select_popup). The container shows the
+option list and applies the result with `document::update_focused`.
+
+A select with `multiple` or `size > 1` is a listbox. litehtml draws its option rows inline (including
+`<optgroup>` labels, disabled options and the selected rows), selects a row directly on click (in a multiple
+listbox a click toggles that row), and scrolls the rows with the mouse wheel when they do not fit. Listboxes
+never call `show_select_popup`. Listbox keyboard navigation (arrows, Home/End, Page Up/Page Down, Shift/Ctrl
+modifiers, Space toggling and type-ahead) is implemented by the container; see the
+[gtkmm4 widget](../support/gtkmm4/README.md) and [webpage](../support/webpage/README.md) guides.
+
+Submitting a form (submit button, image button or Enter) calls
+[document_container::on_submit](document_container.md#on_submit) with a `litehtml::form_data`
+object containing the form attributes and the ordered list of successful fields. Like
+`on_anchor_click`, do not destroy the document inside `on_submit`; start navigation after the
+document mouse/key event function returns. Programmatic submission is available with:
+```cpp
+bool litehtml::document::submit_form(const std::shared_ptr<litehtml::element>& form,
+                                     const std::shared_ptr<litehtml::element>& submitter = nullptr);
+bool litehtml::document::submit_focused_form(const std::function<void(const litehtml::position&)>& redraw_box);
+```
 
 ## Processing anchor click
 
@@ -203,13 +488,56 @@ The function ```element::select_one``` returns the first element for the CSS sel
 
 So, you have the position of the named anchor and now you can scroll your document into this position.
 
+## Extracting rendered text
+
+`element::get_inner_text` returns the text of an element's contents as it is rendered, following the
+`HTMLElement.innerText` semantics:
+
+- the content of `display:none` subtrees and of `visibility:hidden` boxes is left out (a
+  `visibility:visible` descendant is still included);
+- collapsible white space is merged and removed at line and block boundaries according to the computed
+  `white-space` value, and `text-transform` is applied by the container;
+- `<br>`, block-level boxes and table rows produce line breaks (`<p>` produces two) and table cells are
+  separated by tabs;
+- an element that is not being rendered returns its text content, like `innerText` does.
+
+The document is laid out on demand, so the function can be called without a prior `document::render`:
+
+```cpp
+litehtml::element::ptr el = m_html->root()->select_one("#content");
+std::string text = el->get_inner_text();
+```
+
 ## Images
 
-litehtml does not cache the images. So if you want to increase the performance, you have to create your own images cache. Also, you can implement the delayed images loading. Start image downloading in [document_container::load_image](document_container.md#load_image) function. If the image is not loaded return fake sizes and draw placeholder. When the image is loaded call ```litehtml::document::render```, and redraw the page.
+Image resources belong to the container. In
+[document_container::load_image](document_container.md#load_image), resolve the
+`const std::string& src` and `const std::string& baseurl` parameters and return
+a stable `uint_ptr` image ID. An empty base URL selects the container's current
+base URL. Repeated loads of the same resolved URL reuse the ID, even while
+loading or after failure. Always return an ID; litehtml treats every value,
+including 0, as opaque and retains it for later use.
+
+[get_image_size](document_container.md#get_image_size) and
+[draw_image](document_container.md#draw_image) receive that saved ID instead of
+source/base URLs. List markers and mask layers also carry saved IDs. Keep IDs
+valid for the container's lifetime, and look up the decoded resource by ID
+without re-resolving URLs during layout or drawing.
+
+For delayed loading, reserve the ID before starting the download. Until ready,
+report zero or placeholder dimensions and draw nothing or a placeholder. Update
+the same entry when decoding completes. If any caller passed
+`redraw_on_ready=false`, call `document::invalidate_layout_cache()` and then
+`document::render`, and redraw; otherwise a redraw is sufficient. The
+invalidation is required because `document::render` reuses the intrinsic sizes
+cached by the previous render: without it, floats, inline blocks, table cells
+and flex items keep the placeholder dimensions, so an image laid out as 0x0
+leaves zero-width floats that overlap. The separate inline SVG callbacks retain
+their existing contract.
 
 ## Support for CSS media features
 
 litehtml supports CSS ```@media``` at-rule as well are ```media``` attribute in the ```<link>``` and ```<style>``` html tags. To make CSS media support you need:
 
-1. Implement [document_container::get_media_features](document_container.md#get_media_features) function and fill the ```media``` parameter with valid media features (like width, height etc.).
+1. Implement [document_container::get_media_features](document_container.md#get_media_features) function and fill the ```media``` parameter with valid media features (like width, height etc.). Set ```hover```/```any_hover``` and ```pointer```/```any_pointer``` to describe the input device, otherwise ```@media (hover:hover)``` and similar blocks are ignored.
 2. Call ```document::media_changed``` function when any media feature is changed (for example user is changed the window size).

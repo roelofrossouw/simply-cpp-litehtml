@@ -1,6 +1,7 @@
 #include "test_container.h"
 #include "Font.h"
 #include "litehtml/types.h"
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -134,7 +135,8 @@ pixel_t test_container::text_width(const char* text, uint_ptr hFont)
     return font->text_width(text);
 }
 
-void test_container::draw_text(uint_ptr hdc, const char* text, uint_ptr hFont, web_color color, const position& pos)
+void test_container::draw_text(uint_ptr hdc, const char* text, uint_ptr hFont, web_color color, const position& pos,
+                               const clipping* /*clip*/)
 {
     Font* font = (Font*) hFont;
     font->draw_text(*(canvas*) hdc, text, color, (int) pos.x, (int) pos.y);
@@ -153,13 +155,15 @@ const char* test_container::get_default_font_name() const
     return "Terminus";
 }
 
-void test_container::draw_solid_fill(uint_ptr hdc, const background_layer& layer, const web_color& color)
+void test_container::draw_solid_fill(uint_ptr hdc, const background_layer& layer, const web_color& color,
+                                     const clipping* /*clip*/)
 {
     auto cvs = (canvas*) hdc;
     fill_rect(*cvs, layer.border_box, color);
 }
 
-void test_container::draw_borders(uint_ptr hdc, const borders& borders, const position& pos, bool /*root*/)
+void test_container::draw_borders(uint_ptr hdc, const borders& borders, const position& pos, bool /*root*/,
+                                  const clipping* /*clip*/)
 {
     canvas img((int) pos.width, (int) pos.height);
     img.global_composite_operation = lighter;
@@ -204,14 +208,13 @@ void test_container::draw_borders(uint_ptr hdc, const borders& borders, const po
     ::draw_image(*(canvas*) hdc, pos.x, pos.y, img);
 }
 
-void test_container::draw_list_marker(uint_ptr hdc, const list_marker& marker)
+void test_container::draw_list_marker(uint_ptr hdc, const list_marker& marker, const clipping* /*clip*/)
 {
     auto& cvs = *(canvas*) hdc;
 
-    if(marker.image != "")
+    if(marker.image_id)
     {
-        string url = make_url(marker.image.c_str(), marker.baseurl);
-        auto&  img = images[url];
+        auto& img = images.at(*marker.image_id);
         if(img)
         {
             ::draw_image(cvs, marker.pos, img);
@@ -237,6 +240,63 @@ void test_container::draw_list_marker(uint_ptr hdc, const list_marker& marker)
         // do nothing
         break;
     }
+}
+
+namespace
+{
+    // Strokes a two-segment marker path with round caps and joins.
+    void stroke_marker(canvas& cvs, const position& from, const position& corner, const position& to)
+    {
+        cvs.begin_path();
+        cvs.move_to(from.x, from.y);
+        cvs.line_to(corner.x, corner.y);
+        cvs.line_to(to.x, to.y);
+        cvs.stroke();
+    }
+} // namespace
+
+void test_container::draw_combobox_marker(uint_ptr hdc, const position& pos, const web_color& color,
+                                          const clipping* /*clip*/)
+{
+    auto& cvs = *(canvas*) hdc;
+
+    const float stroke = std::max(1.0f, std::round(pos.height.value() / 3.0f));
+    const float inset  = stroke / 2.0f;
+
+    cvs.set_line_width(stroke);
+    cvs.line_cap  = circle;
+    cvs.line_join = rounded;
+    cvs.set_color(stroke_style, color.red / 255.0f, color.green / 255.0f, color.blue / 255.0f, color.alpha / 255.0f);
+    stroke_marker(cvs, position(pos.left() + inset, pos.top() + inset),
+                  position(pos.left() + pos.width / 2_px, pos.bottom() - inset),
+                  position(pos.right() - inset, pos.top() + inset));
+}
+
+void test_container::draw_checkbox_marker(uint_ptr hdc, const position& pos, const web_color& color,
+                                          const clipping* /*clip*/)
+{
+    auto& cvs = *(canvas*) hdc;
+
+    const float size   = std::min(pos.width.value(), pos.height.value());
+    const float stroke = std::max(1.0f, std::round(size / 7.0f));
+    const float inset  = stroke / 2.0f + std::round(size / 8.0f);
+    const float left   = pos.left() + inset;
+    const float right  = pos.right() - inset;
+    const float top    = pos.top() + inset;
+    const float bottom = pos.bottom() - inset;
+    const float width  = right - left;
+    const float height = bottom - top;
+    if(width <= 0.0f || height <= 0.0f)
+    {
+        return;
+    }
+
+    cvs.set_line_width(stroke);
+    cvs.line_cap  = circle;
+    cvs.line_join = rounded;
+    cvs.set_color(stroke_style, color.red / 255.0f, color.green / 255.0f, color.blue / 255.0f, color.alpha / 255.0f);
+    stroke_marker(cvs, position(left, top + height * 0.55f), position(left + width * 0.35f, bottom),
+                  position(right, top));
 }
 
 string getdir(string filename)
@@ -272,19 +332,27 @@ void test_container::get_media_features(media_features& media) const
     media.monochrome  = 0;  // same as Chrome/Firefox
     media.color_index = 0;  // same as Chrome/Firefox
     media.resolution  = 96; // same as Chrome/Firefox
+    media.hover       = media_hover_hover;
+    media.any_hover   = media_hover_hover;
+    media.pointer     = media_pointer_fine;
+    media.any_pointer = media_pointer_fine;
 }
 
-void test_container::load_image(const char* src, const char* baseurl, bool /*redraw_on_ready*/)
+uint_ptr test_container::load_image(const std::string& src, const std::string& baseurl, bool /*redraw_on_ready*/)
 {
-    string url  = make_url(src, baseurl);
-    images[url] = Bitmap(url);
+    const auto url         = make_url(src.c_str(), baseurl.c_str());
+    const auto reservation = image_ids.emplace(url, image_ids.size());
+    if(reservation.second)
+    {
+        images.emplace(reservation.first->second, Bitmap(url));
+    }
+    return reservation.first->second;
 }
 
-void test_container::get_image_size(const char* src, const char* baseurl, size& sz)
+void test_container::get_image_size(uint_ptr image_id, size& sz)
 {
-    string url = make_url(src, baseurl);
-    auto&  img = images[url];
-    sz         = {(pixel_t) img.width, (pixel_t) img.height};
+    auto& img = images.at(image_id);
+    sz        = {(pixel_t) img.width, (pixel_t) img.height};
 }
 
 void draw_image_pattern(canvas& cvs, const background_layer& bg, const Bitmap& img)
@@ -346,11 +414,10 @@ void draw_image_pattern(canvas& cvs, const background_layer& bg, const Bitmap& i
     cvs.restore();
 }
 
-void test_container::draw_image(uint_ptr hdc, const background_layer& bg, const string& src, const string& base_url)
+void test_container::draw_image(uint_ptr hdc, const background_layer& bg, uint_ptr image_id, const clipping* /*clip*/)
 {
-    auto&  cvs = *(canvas*) hdc;
-    string url = make_url(src.c_str(), base_url.c_str());
-    auto&  img = images[url];
+    auto& cvs = *(canvas*) hdc;
+    auto& img = images.at(image_id);
     if(!img)
     {
         return;
@@ -396,19 +463,19 @@ template <class Gradient> void draw_gradient(uint_ptr hdc, const background_laye
 }
 
 void test_container::draw_linear_gradient(uint_ptr hdc, const background_layer& layer,
-                                          const background_layer::linear_gradient& gradient)
+                                          const background_layer::linear_gradient& gradient, const clipping* /*clip*/)
 {
     draw_gradient(hdc, layer, gradient);
 }
 
 void test_container::draw_radial_gradient(uint_ptr hdc, const background_layer& layer,
-                                          const background_layer::radial_gradient& gradient)
+                                          const background_layer::radial_gradient& gradient, const clipping* /*clip*/)
 {
     draw_gradient(hdc, layer, gradient);
 }
 
 void test_container::draw_conic_gradient(uint_ptr hdc, const background_layer& layer,
-                                         const background_layer::conic_gradient& gradient)
+                                         const background_layer::conic_gradient& gradient, const clipping* /*clip*/)
 {
     draw_gradient(hdc, layer, gradient);
 }

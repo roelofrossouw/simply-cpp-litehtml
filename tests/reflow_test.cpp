@@ -1,0 +1,451 @@
+#include "litehtml/document.h"
+#include "litehtml/render_item.h"
+#include "grid_test_container.h"
+#include <iostream>
+#include <string>
+
+namespace
+{
+    bool check(bool condition, const std::string& message)
+    {
+        if(!condition)
+        {
+            std::cerr << message << '\n';
+        }
+        return condition;
+    }
+
+    class reflow_container : public grid_test_container
+    {
+      public:
+        // Real containers create a new handle for every font description, so style changes that
+        // only affect painting (text decoration) still produce a new handle.
+        litehtml::uint_ptr create_font(const litehtml::font_description& description, const litehtml::document*,
+                                       litehtml::font_metrics*           metrics) override
+        {
+            grid_test_container::create_font(description, nullptr, metrics);
+            return next_font++;
+        }
+
+        // Boxes reported through the redraw callback of the last mouse event.
+        litehtml::position::vector redraws;
+
+        const std::function<void(const litehtml::position&)> redraw = [this](const litehtml::position& box) {
+            redraws.push_back(box);
+        };
+
+        void clear_redraws()
+        {
+            redraws.clear();
+        }
+
+      private:
+        litehtml::uint_ptr next_font = 1;
+    };
+
+    // A line box needs a non-zero descent to show the block strut below an atomic box.
+    class line_box_container : public grid_test_container
+    {
+      public:
+        litehtml::uint_ptr create_font(const litehtml::font_description& description, const litehtml::document* doc,
+                                       litehtml::font_metrics* metrics) override
+        {
+            grid_test_container::create_font(description, doc, metrics);
+            metrics->descent = description.size / 4;
+            metrics->height += metrics->descent;
+            return 1;
+        }
+    };
+
+    // Every reported box must stay inside the given rectangle.
+    bool redraws_within(const litehtml::position::vector& boxes, const litehtml::position& area)
+    {
+        for(const auto& box : boxes)
+        {
+            if(box.right() > area.right() || box.bottom() > area.bottom() || box.x < area.x || box.y < area.y)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+} // namespace
+
+int main()
+{
+    using namespace litehtml;
+    bool ok = true;
+
+    // A layout change that is contained in a block with definite sizes re-lays out only that block.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0;font-size:16px;line-height:20px}"
+            "#wrapper{width:200px;height:100px}#box{width:100px;height:20px;background:#ddd}"
+            "#box:hover{padding:10px;background:#333}#after{width:10px;height:10px}#outside{width:20px;height:20px}"
+            "</style><div id=wrapper><div id=box></div><div id=after></div></div><div id=outside></div>",
+            &container);
+        doc->render(800);
+        const auto box     = doc->root()->select_one("#box");
+        const auto after   = doc->root()->select_one("#after");
+        const auto outside = doc->root()->select_one("#outside");
+        const auto wrapper = doc->root()->select_one("#wrapper");
+
+        ok &= check(box && after && outside && wrapper && box->get_placement().height == 20_px,
+                    "the hovered box should have its initial height");
+
+        const bool hovered = doc->on_mouse_over(10, 10, 10, 10, container.redraw);
+        ok &=
+            check(hovered && !container.redraws.empty(), "hovering a layout-changing element should request a redraw");
+        ok &= check(box->get_placement().y == 10_px, "hovering should apply the new padding");
+        ok &= check(after->get_placement().y == 40_px, "the sibling inside the wrapper should move below the box");
+        ok &= check(outside->get_placement().y == 100_px, "content outside the wrapper must not move");
+        ok &= check(redraws_within(container.redraws, position(0_px, 0_px, 200_px, 100_px)),
+                    "a contained layout change should only report boxes inside the definite-size block");
+
+        container.clear_redraws();
+        doc->on_mouse_leave(container.redraw);
+        ok &= check(box->get_placement().height == 20_px && after->get_placement().y == 20_px,
+                    "leaving the hover should restore the previous layout");
+        ok &= check(redraws_within(container.redraws, position(0_px, 0_px, 200_px, 100_px)),
+                    "leaving the hover should only report boxes inside the definite-size block");
+    }
+
+    // A paint only change reports the area but leaves the geometry alone.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0;font-size:16px;line-height:20px}"
+            "#wrapper{width:200px;height:100px}#box{width:100px;height:20px}#box:hover{color:#f00;background:#333}"
+            "#after{width:10px;height:10px}</style>"
+            "<div id=wrapper><div id=box>text</div><div id=after></div></div>",
+            &container);
+        doc->render(800);
+        const auto box   = doc->root()->select_one("#box");
+        const auto after = doc->root()->select_one("#after");
+
+        const bool hovered = doc->on_mouse_over(10, 10, 10, 10, container.redraw);
+        ok &= check(hovered && !container.redraws.empty(), "a paint-only hover should request a redraw");
+        ok &= check(box->get_placement().height == 20_px && after->get_placement().y == 20_px,
+                    "a paint-only hover must not change the layout");
+        ok &= check(redraws_within(container.redraws, position(0_px, 0_px, 200_px, 100_px)),
+                    "a paint-only hover should only report the changed box");
+    }
+
+    // An outline paints outside the border box, so a paint-only outline change reports that outer area.
+    {
+        reflow_container container;
+        const auto       doc =
+            document::createFromString("<style>body{margin:0;font-size:16px;line-height:20px}"
+                                       "#wrapper{width:200px;height:100px}#box{width:100px;height:20px;margin:10px}"
+                                       "#box:hover{outline:8px solid #f00}</style>"
+                                       "<div id=wrapper><div id=box></div></div>",
+                                       &container);
+        doc->render(800);
+        const auto box  = doc->root()->select_one("#box");
+        ok             &= check(box && box->get_placement().width == 100_px && box->get_placement().height == 20_px,
+                                "the hovered box should have its initial size");
+
+        const auto covers_outline = [&container]() {
+            for(const auto& redraw : container.redraws)
+            {
+                // The border box is at (10,10); the 8px outline reaches (2,2)-(118,38).
+                if(redraw.x <= 2_px && redraw.y <= 2_px && redraw.right() >= 118_px && redraw.bottom() >= 38_px)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        const bool hovered = doc->on_mouse_over(20, 20, 20, 20, container.redraw);
+        ok &= check(hovered && !container.redraws.empty(), "an outline-only hover should request a redraw");
+        ok &= check(box->get_placement().width == 100_px && box->get_placement().height == 20_px,
+                    "an outline must not change the layout");
+        ok &= check(covers_outline(), "an outline hover must report the area painted outside the border box");
+        ok &= check(redraws_within(container.redraws, position(0_px, 0_px, 200_px, 100_px)),
+                    "the outline hover area should stay inside the definite-size wrapper");
+
+        container.clear_redraws();
+        doc->on_mouse_leave(container.redraw);
+        ok &= check(box->get_placement().width == 100_px, "leaving the hover should keep the geometry");
+        ok &= check(covers_outline(), "leaving an outline hover must report the previous outline area");
+    }
+
+    // A paint-only change never lays the document out again, not even without a definite-size ancestor.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0;font-size:16px;line-height:20px}#box{width:100px;height:20px}"
+            "#box:hover{background:#333}</style><div id=box></div>",
+            &container);
+        doc->render(800);
+
+        const bool hovered = doc->on_mouse_over(10, 10, 10, 10, container.redraw);
+        ok &= check(hovered && !container.redraws.empty(), "a paint-only hover should request a redraw");
+        ok &= check(redraws_within(container.redraws, position(0_px, 0_px, 100_px, 20_px)),
+                    "a paint-only hover must not lay out the whole document again");
+    }
+
+    // A paint-only change inside an inline box must not lay out the document again: the font handle
+    // changes for text-decoration, but the layout does not.
+    {
+        reflow_container container;
+        const auto doc = document::createFromString("<style>a{text-decoration:none}a:hover{text-decoration:underline}"
+                                                    "p{margin:0;font-size:16px;line-height:20px}</style>"
+                                                    "<p>text <a href='#'>link</a> tail</p>",
+                                                    &container);
+        doc->render(800);
+        const auto text = doc->root()->select_one("p");
+
+        const bool hovered = doc->on_mouse_over(48, 10, 48, 10, container.redraw);
+        ok &= check(hovered && !container.redraws.empty(), "underlining a hovered link should request a redraw");
+        ok &= check(redraws_within(container.redraws, position(0_px, 0_px, 400_px, 40_px)),
+                    "a text-decoration hover must not lay out the whole document again");
+        ok &=
+            check(text && text->get_placement().height == 20_px, "a text-decoration hover must not change the layout");
+    }
+
+    // Without a definite-size ancestor the whole document is laid out again.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0;font-size:16px;line-height:20px}#box{width:100px;height:20px}"
+            "#box:hover{padding:10px}#after{width:10px;height:10px}</style>"
+            "<div id=box></div><div id=after></div>",
+            &container);
+        doc->render(800);
+        const auto box   = doc->root()->select_one("#box");
+        const auto after = doc->root()->select_one("#after");
+
+        const bool hovered  = doc->on_mouse_over(10, 10, 10, 10, container.redraw);
+        ok                 &= check(hovered && box->get_placement().y == 10_px,
+                                    "a hover without a definite-size ancestor should still apply the new padding");
+        ok                 &= check(after->get_placement().y == 40_px,
+                                    "the following sibling should move when the document is laid out again");
+    }
+
+    // The relative shift of a re-laid-out block is preserved.
+    {
+        reflow_container container;
+        const auto doc = document::createFromString("<style>body{margin:0;font-size:16px;line-height:20px}"
+                                                    "#wrapper{position:relative;left:20px;width:200px;height:100px}"
+                                                    "#child{width:50px;height:20px}#child:hover{padding:5px}</style>"
+                                                    "<div id=wrapper><div id=child></div></div>",
+                                                    &container);
+        doc->render(800);
+        const auto wrapper = doc->root()->select_one("#wrapper");
+        const auto child   = doc->root()->select_one("#child");
+
+        doc->on_mouse_over(25, 10, 25, 10, container.redraw);
+        ok &= check(wrapper->get_placement().x == 20_px && child->get_placement().x == 25_px,
+                    "a relatively positioned re-layout root should keep its shift");
+        ok &= check(child->get_placement().y == 5_px, "the hovered padding should be applied");
+    }
+
+    // A hover on an ancestor selector changes a descendant.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0;font-size:16px;line-height:20px}#outer{width:300px;height:100px}"
+            "#inner{width:100px;height:20px}#outer:hover #inner{width:150px}</style>"
+            "<div id=outer><div id=inner></div></div>",
+            &container);
+        doc->render(800);
+        const auto inner = doc->root()->select_one("#inner");
+
+        doc->on_mouse_over(10, 10, 10, 10, container.redraw);
+        ok &= check(inner->get_placement().width == 150_px,
+                    "an ancestor hover should apply the new size of the descendant");
+    }
+
+    // A box with a definite height but an auto width still contains the change.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0;font-size:16px;line-height:20px}"
+            "#wrapper{height:100px}#box{width:100px;height:20px}#box:hover{padding:10px}</style>"
+            "<div id=wrapper><div id=box></div><div id=after>x</div></div>",
+            &container);
+        doc->render(800);
+        const auto after = doc->root()->select_one("#after");
+
+        doc->on_mouse_over(10, 10, 10, 10, container.redraw);
+        ok &= check(after && after->get_placement().y == 40_px,
+                    "a change inside an auto-width block should be laid out again");
+    }
+
+    // Content of an absolutely positioned box is laid out again as well.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0}#wrapper{position:relative;width:200px;height:100px}"
+            "#box{position:absolute;left:10px;top:10px;width:100px;height:60px;font-size:16px;line-height:20px}"
+            "#box:hover{font-size:32px;line-height:40px}</style>"
+            "<div id=wrapper><div id=box>text<div id=inner></div></div></div>",
+            &container);
+        doc->render(800);
+        const auto inner = doc->root()->select_one("#inner");
+
+        doc->on_mouse_over(20, 20, 20, 20, container.redraw);
+        ok &= check(inner && inner->get_placement().y == 50_px,
+                    "a positioned box should lay out its content again after a style change");
+    }
+
+    // A table flex item is the table wrapper box (CSS 2.1 17.4): the caption is inside the item, so
+    // a column flex container's grown main size covers the caption plus the table box.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0}.flex{display:flex;flex-direction:column;justify-content:space-around;"
+            "width:100px;height:250px}.table{display:table;flex-grow:.5;height:10px;border-spacing:0}"
+            ".caption{display:table-caption;height:40px}td{width:20px;height:20px;padding:0}</style>"
+            "<div class=flex><table class=table id=table><caption class=caption></caption>"
+            "<tbody><tr><td></td></tr></tbody></table></div>",
+            &container);
+        doc->render(800);
+        const auto table   = doc->root()->select_one("#table");
+        const auto caption = doc->root()->select_one("caption");
+        ok &= check(table && table->get_placement().y == 50_px && table->get_placement().height == 150_px,
+                    "a grown table item should be centered and include the caption height");
+        ok &= check(caption && caption->get_placement().y == 50_px && caption->get_placement().height == 40_px,
+                    "the caption should sit at the top of the table wrapper");
+    }
+
+    // A bottom caption is part of the same wrapper box.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0}.flex{display:flex;flex-direction:column;justify-content:space-around;"
+            "width:100px;height:250px}.table{display:table;flex-grow:.5;height:30px;border-spacing:0}"
+            ".caption{display:table-caption;caption-side:bottom;height:40px}"
+            "td{width:20px;height:20px;padding:0}</style>"
+            "<div class=flex><table class=table id=table><caption class=caption></caption>"
+            "<tbody><tr><td></td></tr></tbody></table></div>",
+            &container);
+        doc->render(800);
+        const auto table   = doc->root()->select_one("#table");
+        const auto caption = doc->root()->select_one("caption");
+        ok &= check(table && table->get_placement().y == 45_px && table->get_placement().height == 160_px,
+                    "a bottom caption should be added below the grown table box");
+        ok &= check(caption && caption->get_placement().y == 165_px && caption->get_placement().height == 40_px,
+                    "the bottom caption should follow the table box");
+    }
+
+    // box-sizing decides whether the specified table height includes padding and borders.
+    const std::pair<const char*, pixel_t> box_sizing_cases[] = {{"content-box", 130_px}, {"border-box", 125_px}};
+    for(const auto& [box_sizing, expected_height] : box_sizing_cases)
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0}.flex{display:flex;flex-direction:column;width:100px;height:250px}"
+            ".table{display:table;flex-grow:.5;height:10px;border-spacing:0;padding:5px;"
+            "border:5px solid transparent;box-sizing:" +
+                std::string(box_sizing) +
+                "}.caption{display:table-caption;height:20px}td{width:20px;height:20px;padding:0}</style>"
+                "<div class=flex><table class=table id=table><caption class=caption></caption>"
+                "<tbody><tr><td></td></tr></tbody></table></div>",
+            &container);
+        doc->render(800);
+        const auto table   = doc->root()->select_one("#table");
+        const auto caption = doc->root()->select_one("caption");
+        ok &= check(table && table->get_placement().y == 10_px && table->get_placement().height == expected_height,
+                    "a bordered table flex item should keep its box-sizing height");
+        ok &= check(caption && caption->get_placement().y == 0_px && caption->get_placement().height == 20_px,
+                    "a bordered table should place the caption above the table box");
+    }
+
+    // A stretched grid item that is a table uses the wrapper box for the row size as well.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0}.grid{display:grid;grid-template-columns:100px;grid-template-rows:100px;"
+            "width:100px;height:100px}.table{display:table;border-spacing:0}"
+            ".caption{display:table-caption;height:20px}td{width:20px;height:20px;padding:0}</style>"
+            "<div class=grid><table class=table id=table><caption class=caption></caption>"
+            "<tbody><tr><td></td></tr></tbody></table></div>",
+            &container);
+        doc->render(800);
+        const auto table   = doc->root()->select_one("#table");
+        const auto caption = doc->root()->select_one("caption");
+        ok &= check(table && table->get_placement().y == 0_px && table->get_placement().height == 100_px,
+                    "a stretched grid table item should fill the grid area");
+        ok &= check(caption && caption->get_placement().y == 0_px && caption->get_placement().height == 20_px,
+                    "the caption of a grid table item should stay inside the area");
+    }
+
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0}#wrapper{width:100px;height:20px}#wrapper:hover{direction:rtl}"
+            "#flex{display:flex;width:100px}.item{flex:none;width:20px;height:10px;padding-inline-start:5px}</style>"
+            "<div id=wrapper><div id=flex><div id=first class=item></div><div class=item></div></div></div>",
+            &container);
+        doc->render(800);
+        const auto first  = doc->root()->select_one("#first");
+        ok               &= check(first && first->get_placement().x == 5_px,
+                                  "the initial LTR flex item uses left inline-start padding");
+        doc->on_mouse_over(10, 5, 10, 5, container.redraw);
+        ok &= check(first && first->get_render_item() && first->get_placement().x == 75_px &&
+                        first->get_render_item()->get_paddings().right == 5_px &&
+                        first->get_render_item()->get_paddings().left == 0_px,
+                    "an inherited direction change re-lays out flex items and logical properties");
+        doc->on_mouse_leave(container.redraw);
+        ok &= check(first && first->get_render_item() && first->get_placement().x == 5_px &&
+                        first->get_render_item()->get_paddings().left == 5_px,
+                    "removing the direction change restores LTR layout");
+    }
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<style>body{margin:0}#scroll{display:flex;width:100px;height:20px;overflow:auto}"
+            "#scroll:hover{direction:rtl}.item{flex:none;width:70px;height:20px}</style>"
+            "<div id=scroll><div class=item></div><div class=item></div></div>",
+            &container);
+        doc->render(800);
+        const auto scroll = doc->root()->select_one("#scroll");
+        ok &= check(scroll && scroll->h_scroll(1000_px) == 40_px, "LTR scrolling reaches the right overflow");
+        doc->on_mouse_over(5, 5, 5, 5, container.redraw);
+        ok &= check(scroll && scroll->get_render_item() && scroll->get_render_item()->get_scroll_left() == 0_px &&
+                        scroll->h_scroll(-1000_px) == -40_px,
+                    "switching to RTL clamps the old scroll position and reaches left overflow");
+        doc->on_mouse_leave(container.redraw);
+        ok &= check(scroll && scroll->get_render_item() && scroll->get_render_item()->get_scroll_left() == 0_px &&
+                        scroll->h_scroll(1000_px) == 40_px,
+                    "switching back to LTR clamps the RTL scroll position");
+    }
+
+    // A line holding only an atomic inline-level box starts with the block's strut, so it includes
+    // the font's descent below the box (CSS 2.1 10.8.1).
+    {
+        line_box_container container;
+        const auto         doc = document::createFromString(
+            "<!doctype html><style>body{margin:0;font-size:16px;line-height:20px}</style>"
+            "<div id=line><span id=box style='display:inline-block;width:50px;height:50px'></span></div>",
+            &container);
+        doc->render(800);
+        const auto line = doc->root()->select_one("#line");
+        const auto box  = doc->root()->select_one("#box");
+        ok &= check(line && box && line->get_placement().height == 54_px && box->get_placement().y == 0_px,
+                    "an atomic-only line includes the block strut");
+    }
+
+    // An inline grid takes the line baseline from the first item of its first row, so items that
+    // overflow a zero-height grid stay at the top of the line.
+    {
+        reflow_container container;
+        const auto       doc = document::createFromString(
+            "<!doctype html><style>body{margin:0;font-size:16px}</style>"
+            "<div><div id=grid style='display:inline-grid;height:0'>"
+            "<div style='width:60px;height:100px'></div></div></div>"
+            "<div id=after style='height:10px'></div>",
+            &container);
+        doc->render(800);
+        const auto grid  = doc->root()->select_one("#grid");
+        const auto after = doc->root()->select_one("#after");
+        ok &= check(grid && after && grid->get_placement().y == 0_px && after->get_placement().y == 100_px,
+                    "an inline grid uses its first row item's baseline");
+    }
+
+    return ok ? 0 : 1;
+}

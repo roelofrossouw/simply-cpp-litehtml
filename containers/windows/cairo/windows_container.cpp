@@ -102,7 +102,8 @@ litehtml::pixel_t windows_container::text_width(const char* text, litehtml::uint
 }
 
 void windows_container::draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::uint_ptr hFont,
-                                  litehtml::web_color color, const litehtml::position& pos)
+                                  litehtml::web_color color, const litehtml::position& pos,
+                                  const litehtml::clipping* clip)
 {
     if(hFont)
     {
@@ -110,7 +111,7 @@ void windows_container::draw_text(litehtml::uint_ptr hdc, const char* text, lite
         cairo_t*    cr  = (cairo_t*) hdc;
         cairo_save(cr);
 
-        apply_clip(cr);
+        apply_clip(cr, clip);
 
         int x = pos.left();
         int y = pos.bottom() - fnt->metrics().descent;
@@ -175,9 +176,17 @@ std::string windows_container::resolve_color(const std::string& color) const
     return std::move(std::string());
 }
 
-cairo_surface_t* windows_container::get_image(const std::string& url)
+litehtml::uint_ptr windows_container::load_image(const std::string& src, const std::string& baseurl,
+                                                 bool redraw_on_ready)
 {
-    return nullptr;
+    std::string url;
+    make_url(src.c_str(), baseurl.c_str(), url);
+    return m_images.reserve(url, redraw_on_ready).image_id;
+}
+
+cairo_surface_t* windows_container::get_image(litehtml::uint_ptr image_id)
+{
+    return m_images.get_image(image_id);
 }
 
 double windows_container::get_screen_dpi() const

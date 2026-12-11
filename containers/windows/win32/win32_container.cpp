@@ -1,5 +1,6 @@
 #include "win32_container.h"
 #include "litehtml/os_types.h"
+#include <algorithm>
 #include <cmath>
 
 using namespace std;
@@ -199,9 +200,10 @@ litehtml::pixel_t win32_container::text_width(const char* text, uint_ptr hFont)
     return size.cx;
 }
 
-void win32_container::draw_text(uint_ptr hdc, const char* text, uint_ptr hFont, web_color color, const position& pos)
+void win32_container::draw_text(uint_ptr hdc, const char* text, uint_ptr hFont, web_color color, const position& pos,
+                                const litehtml::clipping* clip)
 {
-    apply_clip((HDC) hdc);
+    apply_clip((HDC) hdc, clip);
 
     HFONT oldFont = (HFONT) SelectObject((HDC) hdc, (HFONT) hFont);
 
@@ -222,9 +224,9 @@ litehtml::pixel_t win32_container::pt_to_px(float pt) const
     return MulDiv(pt, GetDeviceCaps(m_tmp_hdc, LOGPIXELSY), 72);
 }
 
-void win32_container::draw_list_marker(uint_ptr hdc, const list_marker& marker)
+void win32_container::draw_list_marker(uint_ptr hdc, const list_marker& marker, const litehtml::clipping* clip)
 {
-    apply_clip((HDC) hdc);
+    apply_clip((HDC) hdc, clip);
 
     litehtml::pixel_t top_margin = marker.pos.height / 3;
     if(top_margin < 4)
@@ -258,6 +260,62 @@ void win32_container::draw_list_marker(uint_ptr hdc, const list_marker& marker)
     release_clip((HDC) hdc);
 }
 
+void win32_container::draw_combobox_marker(uint_ptr hdc, const position& pos, const web_color& color,
+                                           const litehtml::clipping* clip)
+{
+    apply_clip((HDC) hdc, clip);
+
+    const int stroke  = std::max(1, (int) std::round(pos.height.value() / 3.0f));
+    const int inset   = stroke / 2;
+    HPEN      pen     = CreatePen(PS_SOLID, stroke, RGB(color.red, color.green, color.blue));
+    HGDIOBJ   old_pen = SelectObject((HDC) hdc, pen);
+
+    POINT points[3] = {
+        {(int) pos.left() + inset,              (int) pos.top() + inset   },
+        {(int) (pos.left() + pos.width / 2_px), (int) pos.bottom() - inset},
+        {(int) pos.right() - inset,             (int) pos.top() + inset   }
+    };
+    Polyline((HDC) hdc, points, 3);
+
+    SelectObject((HDC) hdc, old_pen);
+    DeleteObject(pen);
+    release_clip((HDC) hdc);
+}
+
+void win32_container::draw_checkbox_marker(uint_ptr hdc, const position& pos, const web_color& color,
+                                           const litehtml::clipping* clip)
+{
+    const int size   = std::min((int) pos.width, (int) pos.height);
+    const int stroke = std::max(1, (int) std::round(size / 7.0f));
+    const int inset  = stroke / 2 + (int) std::round(size / 8.0f);
+    const int left   = (int) pos.left() + inset;
+    const int right  = (int) pos.right() - inset;
+    const int top    = (int) pos.top() + inset;
+    const int bottom = (int) pos.bottom() - inset;
+    const int width  = right - left;
+    const int height = bottom - top;
+    if(width <= 0 || height <= 0)
+    {
+        return;
+    }
+
+    apply_clip((HDC) hdc, clip);
+
+    HPEN    pen     = CreatePen(PS_SOLID, stroke, RGB(color.red, color.green, color.blue));
+    HGDIOBJ old_pen = SelectObject((HDC) hdc, pen);
+
+    POINT points[3] = {
+        {left,                    top + height * 55 / 100},
+        {left + width * 35 / 100, bottom                 },
+        {right,                   top                    }
+    };
+    Polyline((HDC) hdc, points, 3);
+
+    SelectObject((HDC) hdc, old_pen);
+    DeleteObject(pen);
+    release_clip((HDC) hdc);
+}
+
 void win32_container::make_url_utf8(const char* url, const char* basepath, wstring& out)
 {
     if(!basepath)
@@ -267,21 +325,32 @@ void win32_container::make_url_utf8(const char* url, const char* basepath, wstri
     make_url(utf8_to_utf16(url).c_str(), utf8_to_utf16(basepath).c_str(), out);
 }
 
-void win32_container::load_image(const char* src, const char* baseurl, bool redraw_on_ready)
+win32_container::uint_ptr win32_container::load_image(const std::string& src, const std::string& baseurl,
+                                                      bool redraw_on_ready)
 {
     wstring url;
-    make_url_utf8(src, baseurl, url);
+    make_url_utf8(src.c_str(), baseurl.c_str(), url);
 
     lock_images_cache();
-    if(m_images.count(url) == 0)
+    const auto reservation = m_image_ids.emplace(url, m_image_ids.size());
+    const auto image_id    = reservation.first->second;
+    if(reservation.second)
+    {
+        m_image_urls.emplace(image_id, url);
+    }
+    if(m_images.emplace(url, 0).second)
     {
         unlock_images_cache();
         uint_ptr img = get_image(url.c_str(), redraw_on_ready);
-        add_image(url.c_str(), img);
+        if(img)
+        {
+            add_image(url.c_str(), img);
+        }
     } else
     {
         unlock_images_cache();
     }
+    return image_id;
 }
 
 void win32_container::add_image(LPCWSTR url, uint_ptr img)
@@ -291,16 +360,13 @@ void win32_container::add_image(LPCWSTR url, uint_ptr img)
     unlock_images_cache();
 }
 
-void win32_container::get_image_size(const char* src, const char* baseurl, litehtml::size& sz)
+void win32_container::get_image_size(uint_ptr image_id, litehtml::size& sz)
 {
-    wstring url;
-    make_url_utf8(src, baseurl, url);
-
     sz.width  = 0;
     sz.height = 0;
 
     lock_images_cache();
-    images_map::iterator img = m_images.find(url);
+    images_map::iterator img = m_images.find(m_image_urls.at(image_id));
     if(img != m_images.end() && img->second)
     {
         get_img_size(img->second, sz);
@@ -332,10 +398,11 @@ void win32_container::unlock_images_cache()
     LeaveCriticalSection(&m_img_sync);
 }
 
-void win32_container::draw_solid_fill(uint_ptr _hdc, const background_layer& layer, const web_color& color)
+void win32_container::draw_solid_fill(uint_ptr _hdc, const background_layer& layer, const web_color& color,
+                                      const litehtml::clipping* clip)
 {
     HDC hdc = (HDC) _hdc;
-    apply_clip(hdc);
+    apply_clip(hdc, clip);
 
     auto border_box = layer.border_box;
     fill_rect(hdc, border_box.x, border_box.y, border_box.width, border_box.height, color);
@@ -343,17 +410,14 @@ void win32_container::draw_solid_fill(uint_ptr _hdc, const background_layer& lay
     release_clip(hdc);
 }
 
-void win32_container::draw_image(uint_ptr _hdc, const background_layer& layer, const string& url,
-                                 const string& base_url)
+void win32_container::draw_image(uint_ptr _hdc, const background_layer& layer, uint_ptr image_id,
+                                 const litehtml::clipping* clip)
 {
     HDC hdc = (HDC) _hdc;
-    apply_clip(hdc);
-
-    wstring wurl;
-    make_url_utf8(url.c_str(), base_url.c_str(), wurl);
+    apply_clip(hdc, clip);
 
     lock_images_cache();
-    images_map::iterator img = m_images.find(wurl);
+    images_map::iterator img = m_images.find(m_image_urls.at(image_id));
     if(img != m_images.end() && img->second)
     {
         draw_img_bg(hdc, img->second, layer);
@@ -363,20 +427,7 @@ void win32_container::draw_image(uint_ptr _hdc, const background_layer& layer, c
     release_clip(hdc);
 }
 
-void win32_container::set_clip(const position& pos, const border_radiuses& bdr_radius)
-{
-    m_clips.push_back(pos);
-}
-
-void win32_container::del_clip()
-{
-    if(!m_clips.empty())
-    {
-        m_clips.pop_back();
-    }
-}
-
-void win32_container::apply_clip(HDC hdc)
+void win32_container::apply_clip(HDC hdc, const litehtml::clipping* clip)
 {
     if(m_hClipRgn)
     {
@@ -384,16 +435,35 @@ void win32_container::apply_clip(HDC hdc)
         m_hClipRgn = NULL;
     }
 
-    if(!m_clips.empty())
+    if(!clip)
     {
-        POINT ptView = {0, 0};
-        GetWindowOrgEx(hdc, &ptView);
-
-        position clip_pos = m_clips.back();
-        m_hClipRgn = CreateRectRgn(clip_pos.left() - ptView.x, clip_pos.top() - ptView.y, clip_pos.right() - ptView.x,
-                                   clip_pos.bottom() - ptView.y);
-        SelectClipRgn(hdc, m_hClipRgn);
+        return;
     }
+
+    POINT ptView = {0, 0};
+    GetWindowOrgEx(hdc, &ptView);
+
+    litehtml::clipping::apply(clip, [&](const litehtml::clipping& region) {
+        const auto& pos    = region.pos();
+        RECT        bounds = {};
+        if((!region.clips_x() || !region.clips_y()) && GetClipBox(hdc, &bounds) == ERROR)
+        {
+            OutputDebugStringA("litehtml: GetClipBox failed while applying overflow clipping\n");
+        }
+        HRGN rgn = CreateRectRgn((region.clips_x() ? static_cast<int>(pos.left()) : bounds.left) - ptView.x,
+                                 (region.clips_y() ? static_cast<int>(pos.top()) : bounds.top) - ptView.y,
+                                 (region.clips_x() ? static_cast<int>(pos.right()) : bounds.right) - ptView.x,
+                                 (region.clips_y() ? static_cast<int>(pos.bottom()) : bounds.bottom) - ptView.y);
+        if(m_hClipRgn)
+        {
+            CombineRgn(m_hClipRgn, m_hClipRgn, rgn, RGN_AND);
+            DeleteObject(rgn);
+        } else
+        {
+            m_hClipRgn = rgn;
+        }
+    });
+    SelectClipRgn(hdc, m_hClipRgn);
 }
 
 void win32_container::release_clip(HDC hdc)
@@ -427,6 +497,10 @@ void win32_container::get_media_features(media_features& media) const
     media.resolution    = GetDeviceCaps(m_tmp_hdc, LOGPIXELSX);
     media.device_width  = GetDeviceCaps(m_tmp_hdc, HORZRES);
     media.device_height = GetDeviceCaps(m_tmp_hdc, VERTRES);
+    media.hover         = media_hover_hover;
+    media.any_hover     = media_hover_hover;
+    media.pointer       = media_pointer_fine;
+    media.any_pointer   = media_pointer_fine;
 }
 
 void win32_container::get_language(string& language, string& culture) const

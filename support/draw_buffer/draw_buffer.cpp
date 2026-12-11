@@ -1,5 +1,6 @@
 #include "draw_buffer.h"
 #include "litehtml/types.h"
+#include <algorithm>
 
 /// @brief Scrolls draw buffer to the position (left, top).
 ///
@@ -43,8 +44,8 @@ void litebrowser::draw_buffer::on_scroll(const draw_page_function_t& cb_draw, in
             cairo_t* cr          = cairo_create(new_surface);
             cairo_rectangle(cr, (rec_clean.x.value() - left) * m_scale_factor - m_scale_factor,
                             (rec_clean.y.value() - top) * m_scale_factor - m_scale_factor,
-                            std::ceil((double) rec_clean.width * m_scale_factor) + 2.0 * m_scale_factor,
-                            std::ceil((double) rec_clean.height * m_scale_factor) + 2.0 * m_scale_factor);
+                            std::ceil(static_cast<double>(rec_clean.width) * m_scale_factor) + 2.0 * m_scale_factor,
+                            std::ceil(static_cast<double>(rec_clean.height) * m_scale_factor) + 2.0 * m_scale_factor);
             cairo_clip(cr);
             cairo_set_source_surface(cr, m_draw_buffer, surface_shift_x, surface_shift_y);
             cairo_paint(cr);
@@ -102,16 +103,27 @@ void litebrowser::draw_buffer::redraw_area(const draw_page_function_t& cb_draw, 
 {
     if(m_draw_buffer)
     {
-        int fixed_left   = fix_position(x - m_left);
-        int fixed_right  = fix_position(x - m_left + width);
-        int fixed_top    = fix_position(y - m_top);
-        int fixed_bottom = fix_position(y - m_top + height);
+        // Convert to buffer coordinates and limit to the buffer, so the area painted white is
+        // exactly the area passed to the page as the clip rectangle.
+        const int left   = std::max(x - m_left, 0);
+        const int top    = std::max(y - m_top, 0);
+        const int right  = std::min(x - m_left + width, m_width);
+        const int bottom = std::min(y - m_top + height, m_height);
+        if(right <= left || bottom <= top)
+        {
+            return;
+        }
 
-        if(fixed_right < x + width)
+        int fixed_left   = fix_position(left);
+        int fixed_right  = fix_position(right);
+        int fixed_top    = fix_position(top);
+        int fixed_bottom = fix_position(bottom);
+
+        if(fixed_right < right)
         {
             fixed_right += m_min_int_position;
         }
-        if(fixed_bottom < y + height)
+        if(fixed_bottom < bottom)
         {
             fixed_bottom += m_min_int_position;
         }
@@ -121,13 +133,13 @@ void litebrowser::draw_buffer::redraw_area(const draw_page_function_t& cb_draw, 
         int fixed_width  = fixed_right - fixed_left;
         int fixed_height = fixed_bottom - fixed_top;
 
-        int s_x      = (int) std::round((double) fixed_x * m_scale_factor);
-        int s_y      = (int) std::round((double) fixed_y * m_scale_factor);
-        int s_width  = (int) std::round((double) fixed_width * m_scale_factor);
-        int s_height = (int) std::round((double) fixed_height * m_scale_factor);
+        int s_x      = static_cast<int>(std::round(static_cast<double>(fixed_x) * m_scale_factor));
+        int s_y      = static_cast<int>(std::round(static_cast<double>(fixed_y) * m_scale_factor));
+        int s_width  = static_cast<int>(std::round(static_cast<double>(fixed_width) * m_scale_factor));
+        int s_height = static_cast<int>(std::round(static_cast<double>(fixed_height) * m_scale_factor));
 
-        litehtml::position pos{(litehtml::pixel_t) fixed_x, (litehtml::pixel_t) fixed_y,
-                               (litehtml::pixel_t) fixed_width, (litehtml::pixel_t) fixed_height};
+        litehtml::position pos{litehtml::pixel_t(fixed_x), litehtml::pixel_t(fixed_y), litehtml::pixel_t(fixed_width),
+                               litehtml::pixel_t(fixed_height)};
         cairo_t*           cr = cairo_create(m_draw_buffer);
 
         // Apply clip with scaled position to avoid artifacts

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <map>
@@ -50,6 +51,30 @@ namespace litehtml
         quirks_mode,
         limited_quirks_mode
     };
+
+    // Keyboard modifiers held during a mouse event. The values form a bitmask.
+    enum mouse_modifiers : std::uint32_t
+    {
+        mouse_modifier_none  = 0,
+        mouse_modifier_shift = 1u << 0u,
+        mouse_modifier_ctrl  = 1u << 1u,
+    };
+
+    inline mouse_modifiers operator|(mouse_modifiers a, mouse_modifiers b)
+    {
+        return static_cast<mouse_modifiers>(static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
+    }
+
+    inline mouse_modifiers operator&(mouse_modifiers a, mouse_modifiers b)
+    {
+        return static_cast<mouse_modifiers>(static_cast<std::uint32_t>(a) & static_cast<std::uint32_t>(b));
+    }
+
+    // True when the flag is set in the modifier bitmask.
+    inline bool has_modifier(mouse_modifiers value, mouse_modifiers flag)
+    {
+        return (value & flag) != mouse_modifier_none;
+    }
 
     using byte    = unsigned char;
     using ucode_t = unsigned int;
@@ -170,10 +195,13 @@ namespace litehtml
 
         void round()
         {
-            x      = std::round(x.value());
-            y      = std::round(y.value());
-            width  = std::round(width.value());
-            height = std::round(height.value());
+            // Keep pixel snapping invariant under integer scroll offsets, including across zero.
+            const auto round_edge = [](float edge) { return static_cast<float>(std::floor(edge + 0.5)); };
+
+            width  = round_edge(right().value()) - round_edge(x.value());
+            height = round_edge(bottom().value()) - round_edge(y.value());
+            x      = round_edge(x.value());
+            y      = round_edge(y.value());
         }
 
         position& operator=(const size& sz)
@@ -258,13 +286,32 @@ namespace litehtml
         {
             return (_x >= left() && _x < right() && _y >= top() && _y < bottom());
         }
+
+        void add_bounds(const position& box)
+        {
+            if(empty())
+            {
+                x      = box.x;
+                y      = box.y;
+                width  = box.width;
+                height = box.height;
+            } else
+            {
+                pixel_t x2 = std::max(right(), box.right());
+                pixel_t y2 = std::max(bottom(), box.bottom());
+                x          = std::min(x, box.x);
+                y          = std::min(y, box.y);
+                width      = x2 - x;
+                height     = y2 - y;
+            }
+        }
     };
 
     struct scroll_values
     {
         pixel_t  dx;
         pixel_t  dy;
-        position scroll_box;
+        position scroll_box; // Padding-box repaint area in document coordinates.
 
         scroll_values()
         {
@@ -287,6 +334,8 @@ namespace litehtml
         pixel_t x_height;
         // Width of the symbol 0
         pixel_t ch_width;
+        // Computed line height in pixels (used by the lh/rlh CSS units).
+        pixel_t line_height = 0_px;
         // True to call draw text function for spaces. If False, just use space width without draw.
         bool draw_spaces = true;
         // The baseline shift for subscripts.
@@ -334,6 +383,7 @@ namespace litehtml
             size_mode_exact_height      = 0x02,
             size_mode_content           = 0x04,
             size_mode_ignore_css_height = 0x08,
+            size_mode_measure_height    = 0x10,
         };
 
         struct typed_pixel
@@ -372,9 +422,22 @@ namespace litehtml
         typed_pixel height     = {0_px, cbc_value_type_auto}; // height of the containing block
         typed_pixel min_height = {0_px, cbc_value_type_none};
         typed_pixel max_height = {0_px, cbc_value_type_none};
+        // Percentage-height base after skipping eligible auto-height ancestors in quirks mode.
+        typed_pixel quirks_height = {0_px, cbc_value_type_auto};
 
-        int      context_idx = 0;
-        uint32_t size_mode   = size_mode_normal;
+        int                    context_idx = 0;
+        uint32_t               size_mode   = size_mode_normal;
+        std::optional<pixel_t> outline_percentage_width;
+
+        pixel_t outline_width() const
+        {
+            return outline_percentage_width.value_or(width.value);
+        }
+
+        const typed_pixel& height_for_percentages(document_mode mode) const
+        {
+            return height.type == cbc_value_type_auto && mode == quirks_mode ? quirks_height : height;
+        }
 
         containing_block_context new_width(pixel_t w, uint32_t _size_mode = size_mode_normal) const
         {
@@ -436,11 +499,12 @@ namespace litehtml
 
     enum select_result
     {
-        select_no_match           = 0x00,
-        select_match              = 0x01,
-        select_match_pseudo_class = 0x02,
-        select_match_with_before  = 0x10,
-        select_match_with_after   = 0x20,
+        select_no_match               = 0x00,
+        select_match                  = 0x01,
+        select_match_pseudo_class     = 0x02,
+        select_match_with_before      = 0x10,
+        select_match_with_after       = 0x20,
+        select_match_with_placeholder = 0x40,
     };
 
     template <class T> class def_value
@@ -607,7 +671,11 @@ namespace litehtml
                          // use a color lookup table, the value is zero.
         int monochrome;  // The number of bits per pixel in a monochrome frame buffer. If the device is not a monochrome
                          // device, the output device value will be 0.
-        pixel_t resolution; // The resolution of the output device (in DPI)
+        pixel_t       resolution;  // The resolution of the output device (in DPI)
+        media_hover   hover;       // Whether the primary pointing device can hover.
+        media_hover   any_hover;   // Whether any pointing device can hover.
+        media_pointer pointer;     // Accuracy of the primary pointing device.
+        media_pointer any_pointer; // Accuracy of any pointing device.
 
         media_features()
         {
@@ -620,6 +688,10 @@ namespace litehtml
             color_index   = 0;
             monochrome    = 0;
             resolution    = 0;
+            hover         = media_hover_none;
+            any_hover     = media_hover_none;
+            pointer       = media_pointer_none;
+            any_pointer   = media_pointer_none;
         }
     };
 

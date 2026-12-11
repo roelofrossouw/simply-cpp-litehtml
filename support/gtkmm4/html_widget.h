@@ -6,6 +6,7 @@
 #include "web_history.h"
 #include "../draw_buffer/draw_buffer.h"
 #include <queue>
+#include <utility>
 
 enum page_state
 {
@@ -66,27 +67,27 @@ class html_widget_notifier : public litebrowser::browser_notify_interface
 
     void connect_redraw(redraw_func _redraw_func)
     {
-        m_redraw_func = _redraw_func;
+        m_redraw_func = std::move(_redraw_func);
     }
 
     void connect_render(render_func _render_func)
     {
-        m_render_func = _render_func;
+        m_render_func = std::move(_render_func);
     }
 
     void connect_update_state(update_state_func _update_state_func)
     {
-        m_update_state_func = _update_state_func;
+        m_update_state_func = std::move(_update_state_func);
     }
 
     void connect_on_page_loaded(on_page_loaded_func _on_page_loaded_func)
     {
-        m_on_page_loaded_func = _on_page_loaded_func;
+        m_on_page_loaded_func = std::move(_on_page_loaded_func);
     }
 
     void connect_on_set_caption(on_set_caption_func _on_set_caption_func)
     {
-        m_on_set_caption_func = _on_set_caption_func;
+        m_on_set_caption_func = std::move(_on_set_caption_func);
     }
 
   private:
@@ -203,11 +204,14 @@ class html_widget_notifier : public litebrowser::browser_notify_interface
 
 class html_widget : public Gtk::Widget, public litebrowser::html_host_interface
 {
-    int                                    m_rendered_width                = 0;
-    int                                    m_rendered_height               = 0;
-    double                                 m_mouse_x                       = 0;
-    double                                 m_mouse_y                       = 0;
-    bool                                   m_do_force_redraw_on_adjustment = true;
+    int    m_rendered_width        = 0;
+    int    m_rendered_height       = 0;
+    double m_mouse_x               = 0;
+    double m_mouse_y               = 0;
+    double m_accumulated_scroll_dx = 0;
+    double m_accumulated_scroll_dy = 0;
+    guint  m_tick_id               = 0;
+
     std::mutex                             m_page_mutex;
     std::shared_ptr<litebrowser::web_page> m_current_page;
     std::shared_ptr<litebrowser::web_page> m_next_page;
@@ -219,9 +223,21 @@ class html_widget : public Gtk::Widget, public litebrowser::html_host_interface
     Glib::RefPtr<Gtk::Adjustment> m_vadjustment;
     Glib::RefPtr<Gtk::Adjustment> m_hadjustment;
 
+    Glib::RefPtr<Gtk::EventControllerScroll> m_scroll_controller;
+    Glib::RefPtr<Gtk::GestureClick>          m_click_gesture;
+    Glib::RefPtr<Gtk::EventControllerMotion> m_move_gesture;
+
     sigc::connection m_scrollbar_timer;
 
     litebrowser::draw_buffer m_draw_buffer;
+
+    std::unique_ptr<Gtk::Popover>                             m_select_popup;
+    std::function<void(const litehtml::select_control_data&)> m_select_popup_callback;
+    Glib::RefPtr<Gtk::CssProvider>                            m_select_popup_provider;
+    Glib::RefPtr<Gdk::Display>                                m_select_popup_display;
+    sigc::connection                                          m_caret_timer;
+    bool                                                      m_caret_visible           = true;
+    uint64_t                                                  m_select_popup_generation = 0;
 
   public:
     explicit html_widget();
@@ -253,6 +269,7 @@ class html_widget : public Gtk::Widget, public litebrowser::html_host_interface
     double           get_dpi() override;
     int              get_screen_width() override;
     int              get_screen_height() override;
+    void             transform_text(std::string& text, litehtml::text_transform tt) override;
     void             open_page(const std::string& url, const std::string& fragment);
     void             update_cursor() override;
     void             redraw_boxes(const litehtml::position::vector& boxes) override;
@@ -260,15 +277,23 @@ class html_widget : public Gtk::Widget, public litebrowser::html_host_interface
     void             scroll_to(int x, int y) override;
     void             get_viewport(litehtml::position& viewport) const override;
     cairo_surface_t* load_image(const std::string& path) override;
+    void show_select_popup(const litehtml::element::ptr& el, const char* element_id,
+                           const litehtml::select_control_data&                             data,
+                           const std::function<void(const litehtml::select_control_data&)>& on_selected) override;
+    void submit_form(const litehtml::form_data& data) override;
 
   protected:
     void snapshot_vfunc(const Glib::RefPtr<Gtk::Snapshot>& snapshot) override;
     void on_redraw();
 
+    static litehtml::mouse_modifiers map_mouse_modifiers(Gdk::ModifierType state);
+
     void on_button_press_event(int n_press, double x, double y);
     void on_button_release_event(int n_press, double x, double y);
     void on_mouse_move(double x, double y);
     bool on_key_pressed(guint keyval, guint keycode, Gdk::ModifierType state);
+    bool focus_navigate(bool forward);
+    void scroll_into_view(const litehtml::position& box);
 
     void size_allocate_vfunc(int width, int height, int baseline) override;
     void allocate_scrollbars(int width, int height);
@@ -288,21 +313,21 @@ class html_widget : public Gtk::Widget, public litebrowser::html_host_interface
         return m_current_page;
     }
 
-    void update_view_port(std::shared_ptr<litebrowser::web_page> page);
+    void update_view_port(const std::shared_ptr<litebrowser::web_page>& page);
+    void redraw_document_rect(const Gdk::Rectangle& rect);
     void restart_scrollbar_timer();
-    void force_redraw()
-    {
-        queue_draw();
-        while(g_main_context_iteration(nullptr, false))
-        {
-        }
-    }
+    bool on_frame_tick(const Glib::RefPtr<Gdk::FrameClock>& frame_clock);
+    void open_page_post(const std::string& url, const litehtml::form_data& data);
+    void remove_select_popup_style();
+    void update_caret_timer();
+    bool on_caret_tick();
+
     litebrowser::draw_buffer::draw_page_function_t get_draw_function(const std::shared_ptr<litebrowser::web_page>& page)
     {
         return [page](cairo_t* cr, int x, int y, const litehtml::position* clip) {
             if(page)
             {
-                page->draw((litehtml::uint_ptr) cr, x, y, clip);
+                page->draw(reinterpret_cast<litehtml::uint_ptr>(cr), x, y, clip);
             }
         };
     }
