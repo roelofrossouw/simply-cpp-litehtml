@@ -181,6 +181,41 @@ namespace sc::litehtml::detail {
             bool on_;
         };
 
+        // A clip litehtml passes: its box (unbounded across an axis it doesn't clip, as overflow-x
+        // alone does), its corners rounded when it clips both ways.
+        path clip_path(const ::litehtml::clipping &clip) {
+            constexpr double far = 1e7;
+            rect box = rect_of(clip.pos());
+            if (!clip.clips_x()) box = {-far, box.top(), 2 * far, box.height()};
+            if (!clip.clips_y()) box = {box.left(), -far, box.width(), 2 * far};
+            return box_path(box, clip.clips_x() && clip.clips_y() ? radii_of(clip.radius()) : radii{});
+        }
+
+        // Pushes the clips a draw call comes with (overflow, rounded corners), outermost first, and
+        // pops them when it goes. An empty box is pushed too: it hides what's drawn.
+        class clip_chain {
+        public:
+            clip_chain(sc::graphics::canvas &canvas, const ::litehtml::clipping *clip) : canvas_(canvas) {
+                std::vector<const ::litehtml::clipping *> nodes;
+                ::litehtml::clipping::apply(clip, [&](const ::litehtml::clipping &node) { nodes.push_back(&node); });
+                for (auto node = nodes.rbegin(); node != nodes.rend(); ++node) {
+                    canvas_.push_clip(clip_path(**node));
+                    ++pushed_;
+                }
+            }
+
+            ~clip_chain() {
+                for (; pushed_ > 0; --pushed_) canvas_.pop_clip();
+            }
+
+            clip_chain(const clip_chain &) = delete;
+            clip_chain &operator=(const clip_chain &) = delete;
+
+        private:
+            sc::graphics::canvas &canvas_;
+            int pushed_ = 0;
+        };
+
         // Where a background shows: its clip box within its border box.
         rect visible_of(const ::litehtml::background_layer &layer) { return rect_of(layer.clip_box).intersect(rect_of(layer.border_box)); }
 
@@ -322,6 +357,19 @@ namespace sc::litehtml::detail {
         return found != pictures_->pictures.end() && found->second ? &*found->second : nullptr;
     }
 
+    const picture *container::find(const ::litehtml::uint_ptr image) const {
+        return image > 0 && image <= images_.size() ? find(images_[image - 1]) : nullptr;
+    }
+
+    ::litehtml::uint_ptr container::image_id(const std::string &url) {
+        auto &id = image_ids_[url];
+        if (id == 0) {
+            images_.push_back(url);
+            id = images_.size();
+        }
+        return id;
+    }
+
 
     ::litehtml::uint_ptr container::create_font(const ::litehtml::font_description &description, const ::litehtml::document *, ::litehtml::font_metrics *metrics) {
         font_entry entry;
@@ -391,9 +439,10 @@ namespace sc::litehtml::detail {
     }
 
     void container::draw_text(const ::litehtml::uint_ptr hdc, const char *text, const ::litehtml::uint_ptr font, const ::litehtml::web_color colour,
-                              const ::litehtml::position &pos) {
+                              const ::litehtml::position &pos, const ::litehtml::clipping *clip) {
         if (font == 0 || font > fonts_.size() || !fonts_[font - 1] || !text) return;
         auto &canvas = canvas_of(hdc);
+        clip_chain clipped{canvas, clip};
         const auto &entry = *fonts_[font - 1];
         const double baseline = value(pos.y + pos.height) - entry.descent;
         canvas.draw(sc::graphics::text{text, {pos.x, baseline}, entry.font}, colour_of(colour));
@@ -428,14 +477,15 @@ namespace sc::litehtml::detail {
     }
 
 
-    void container::load_image(const char *src, const char *baseurl, bool) {
-        const auto url = resolved(src, baseurl);
-        if (url.empty()) return;
+    ::litehtml::uint_ptr container::load_image(const std::string &src, const std::string &baseurl, bool) {
+        const auto url = resolved(src.c_str(), baseurl.c_str());
+        if (url.empty()) return 0;
+        const auto id = image_id(url);
         if (const auto known = pictures_->problems.find(url); known != pictures_->problems.end()) {
             if (problem_.empty()) problem_ = known->second;
-            return;
+            return id;
         }
-        if (pictures_->pictures.contains(url)) return;
+        if (pictures_->pictures.contains(url)) return id;
         auto &slot = pictures_->pictures[url];
         if (url.starts_with("qr:")) { // made here, whatever fetches the rest
             try {
@@ -445,10 +495,10 @@ namespace sc::litehtml::detail {
                 pictures_->problems[url] = "sc::litehtml::html: image " + shown + ": " + failure.what();
                 if (problem_.empty()) problem_ = pictures_->problems[url];
             }
-            return;
+            return id;
         }
         const auto bytes = settings_.fetch(url);
-        if (!bytes || bytes->empty()) return;
+        if (!bytes || bytes->empty()) return id;
         try {
             if (sc::graphics::bitmap::recognised(*bytes)) {
                 sc::graphics::bitmap raster{*bytes};
@@ -461,29 +511,32 @@ namespace sc::litehtml::detail {
         } catch (const std::runtime_error &) {
             // Not an image we can read: left out, as a browser shows nothing for it.
         }
+        return id;
     }
 
-    void container::get_image_size(const char *src, const char *baseurl, ::litehtml::size &size) {
-        const auto *found = find(resolved(src, baseurl));
+    void container::get_image_size(const ::litehtml::uint_ptr image, ::litehtml::size &size) {
+        const auto *found = find(image);
         size.width = found ? px(found->size.width()) : px(0);
         size.height = found ? px(found->size.height()) : px(0);
     }
 
-    void container::draw_image(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer, const std::string &url, const std::string &base_url) {
-        const auto *found = find(resolved(url.c_str(), base_url.c_str()));
+    void container::draw_image(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer, const ::litehtml::uint_ptr image,
+                               const ::litehtml::clipping *clip) {
+        const auto *found = find(image);
         if (!found || value(layer.clip_box.width) <= 0 || value(layer.clip_box.height) <= 0) return;
         auto &canvas = canvas_of(hdc);
+        clip_chain clipped{canvas, clip};
         const auto placed = tiles(layer);
-        clip_scope clip{canvas, background_clip(layer, placed)};
+        clip_scope shape_clip{canvas, background_clip(layer, placed)};
         for (const auto &tile: placed) draw_picture(canvas, *found, tile);
     }
 
-    void container::draw_list_marker(const ::litehtml::uint_ptr hdc, const ::litehtml::list_marker &marker) {
+    void container::draw_list_marker(const ::litehtml::uint_ptr hdc, const ::litehtml::list_marker &marker, const ::litehtml::clipping *clip) {
         auto &canvas = canvas_of(hdc);
+        clip_chain clipped{canvas, clip};
         const rect box = rect_of(marker.pos);
-        if (!marker.image.empty()) {
-            load_image(marker.image.c_str(), marker.baseurl, false);
-            if (const auto *found = find(resolved(marker.image.c_str(), marker.baseurl))) {
+        if (marker.image_id) {
+            if (const auto *found = find(*marker.image_id)) {
                 draw_picture(canvas, *found, {box.left(), box.top(), found->size.width(), found->size.height()});
             }
             return;
@@ -499,26 +552,29 @@ namespace sc::litehtml::detail {
     }
 
 
-    void container::draw_solid_fill(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer, const ::litehtml::web_color &colour) {
+    void container::draw_solid_fill(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer, const ::litehtml::web_color &colour,
+                                    const ::litehtml::clipping *clip) {
         if (colour.alpha == 0) return;
         auto &canvas = canvas_of(hdc);
+        clip_chain clipped{canvas, clip};
         const radii corners = radii_of(layer.border_radius);
         const rect visible = visible_of(layer);
         if (!rounded(corners) || inside(rect_of(layer.border_box), visible)) {
             canvas.draw(box_path(rounded(corners) ? rect_of(layer.border_box) : visible, corners), sc::graphics::appearance::filled(colour_of(colour)));
             return;
         }
-        clip_scope clip{canvas, rect_path(visible)};
+        clip_scope shape_clip{canvas, rect_path(visible)};
         canvas.draw(box_path(rect_of(layer.border_box), corners), sc::graphics::appearance::filled(colour_of(colour)));
     }
 
     void container::draw_linear_gradient(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,
-                                         const ::litehtml::background_layer::linear_gradient &gradient) {
+                                         const ::litehtml::background_layer::linear_gradient &gradient, const ::litehtml::clipping *clip) {
         if (gradient.color_points.empty()) return;
         auto &canvas = canvas_of(hdc);
+        clip_chain clipped{canvas, clip};
         const radii corners = radii_of(layer.border_radius);
         const rect visible = visible_of(layer);
-        clip_scope clip{canvas, rounded(corners) ? box_path(rect_of(layer.border_box), corners) : path{}};
+        clip_scope shape_clip{canvas, rounded(corners) ? box_path(rect_of(layer.border_box), corners) : path{}};
         std::vector<sc::graphics::linear_gradient::stop> stops;
         for (const auto &point: gradient.color_points) stops.push_back({point.offset, colour_of(point.color)});
         // The gradient is placed for the origin box's tile; each other tile has it moved along, and
@@ -544,13 +600,13 @@ namespace sc::litehtml::detail {
     }
 
     void container::draw_radial_gradient(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,
-                                         const ::litehtml::background_layer::radial_gradient &gradient) {
-        draw_solid_fill(hdc, layer, middle_colour(gradient));
+                                         const ::litehtml::background_layer::radial_gradient &gradient, const ::litehtml::clipping *clip) {
+        draw_solid_fill(hdc, layer, middle_colour(gradient), clip);
     }
 
     void container::draw_conic_gradient(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,
-                                        const ::litehtml::background_layer::conic_gradient &gradient) {
-        draw_solid_fill(hdc, layer, middle_colour(gradient));
+                                        const ::litehtml::background_layer::conic_gradient &gradient, const ::litehtml::clipping *clip) {
+        draw_solid_fill(hdc, layer, middle_colour(gradient), clip);
     }
 
 
@@ -615,10 +671,12 @@ namespace sc::litehtml::detail {
         }
     }
 
-    void container::draw_borders(const ::litehtml::uint_ptr hdc, const ::litehtml::borders &borders, const ::litehtml::position &draw_pos, bool) {
+    void container::draw_borders(const ::litehtml::uint_ptr hdc, const ::litehtml::borders &borders, const ::litehtml::position &draw_pos, bool,
+                                 const ::litehtml::clipping *clip) {
         const std::array<const ::litehtml::border *, 4> sides{&borders.left, &borders.top, &borders.right, &borders.bottom};
         if (std::ranges::none_of(sides, [](const auto *side) { return shows(*side); })) return;
         auto &canvas = canvas_of(hdc);
+        clip_chain clipped{canvas, clip};
         const rect box = rect_of(draw_pos);
         const radii corners = radii_of(borders.radius);
         std::array<double, 4> widths{};
@@ -671,16 +729,30 @@ namespace sc::litehtml::detail {
     }
 
 
-    void container::set_clip(const ::litehtml::position &pos, const ::litehtml::border_radiuses &radius) {
-        if (!target) return;
-        target->push_clip(box_path(rect_of(pos), radii_of(radius)));
-        ++clips_;
+    void container::draw_combobox_marker(const ::litehtml::uint_ptr hdc, const ::litehtml::position &pos, const ::litehtml::web_color &colour,
+                                         const ::litehtml::clipping *clip) {
+        auto &canvas = canvas_of(hdc);
+        clip_chain clipped{canvas, clip};
+        const rect box = rect_of(pos);
+        const double half = std::min(box.width(), box.height()) / 4;
+        if (half <= 0) return;
+        const point middle = box.center();
+        const sc::graphics::stroke pen{colour_of(colour), std::max(1.0, half / 2)};
+        canvas.draw(line{{middle.x() - half, middle.y() - half / 2}, {middle.x(), middle.y() + half / 2}}, pen);
+        canvas.draw(line{{middle.x(), middle.y() + half / 2}, {middle.x() + half, middle.y() - half / 2}}, pen);
     }
 
-    void container::del_clip() {
-        if (!target || clips_ == 0) return;
-        target->pop_clip();
-        --clips_;
+    void container::draw_checkbox_marker(const ::litehtml::uint_ptr hdc, const ::litehtml::position &pos, const ::litehtml::web_color &colour,
+                                         const ::litehtml::clipping *clip) {
+        auto &canvas = canvas_of(hdc);
+        clip_chain clipped{canvas, clip};
+        const rect box = rect_of(pos);
+        const double side = std::min(box.width(), box.height());
+        if (side <= 0) return;
+        const double x = box.center().x() - side / 2, y = box.center().y() - side / 2;
+        const sc::graphics::stroke pen{colour_of(colour), std::max(1.0, side / 8)};
+        canvas.draw(line{{x + side * 0.2, y + side * 0.5}, {x + side * 0.42, y + side * 0.72}}, pen);
+        canvas.draw(line{{x + side * 0.42, y + side * 0.72}, {x + side * 0.8, y + side * 0.28}}, pen);
     }
 
 
@@ -730,17 +802,17 @@ namespace sc::litehtml::detail {
                     std::snprintf(text, sizeof text, "%g", size);
                     inherited.emplace_back("font-size", text);
                 }
-                url_ = host_.inline_picture(source_.xml(inherited));
+                image_ = host_.inline_picture(source_.xml(inherited));
             }
 
             void get_content_size(::litehtml::size &size, ::litehtml::pixel_t) override {
-                host_.get_image_size(url_.c_str(), nullptr, size);
+                host_.get_image_size(image_, size);
             }
 
             // As el_image draws: the picture as its content box's background.
             void draw(const ::litehtml::uint_ptr hdc, const ::litehtml::pixel_t x, const ::litehtml::pixel_t y, const ::litehtml::position *clip,
-                      const std::shared_ptr<::litehtml::render_item> &ri) override {
-                html_tag::draw(hdc, x, y, clip, ri);
+                      const ::litehtml::clipping *clip_chain, const std::shared_ptr<::litehtml::render_item> &ri) override {
+                html_tag::draw(hdc, x, y, clip, clip_chain, ri);
                 ::litehtml::position pos = ri->pos();
                 pos.x += x;
                 pos.y += y;
@@ -754,7 +826,7 @@ namespace sc::litehtml::detail {
                 layer.border_box += ri->get_borders();
                 layer.repeat = ::litehtml::background_repeat_no_repeat;
                 layer.border_radius = css().get_borders().radius.calc_percents(layer.border_box.width, layer.border_box.height);
-                host_.draw_image(hdc, layer, url_, {});
+                host_.draw_image(hdc, layer, image_, clip_chain);
             }
 
             std::string dump_get_name() override { return "svg"; }
@@ -762,13 +834,13 @@ namespace sc::litehtml::detail {
         private:
             container &host_;
             const svg_source &source_; // in host_.inline_svgs, which outlives the document's elements
-            std::string url_;
+            ::litehtml::uint_ptr image_ = 0;
         };
     }
 
-    std::string container::inline_picture(const std::string &xml) {
+    ::litehtml::uint_ptr container::inline_picture(const std::string &xml) {
         auto &url = pictures_->inline_svgs[xml];
-        if (!url.empty()) return url;
+        if (!url.empty()) return image_id(url);
         url = "sc-inline-svg:" + std::to_string(pictures_->inline_svgs.size());
         auto &slot = pictures_->pictures[url];
         try {
@@ -778,7 +850,7 @@ namespace sc::litehtml::detail {
         } catch (const std::runtime_error &) {
             // Not SVG it can read: nothing drawn, as for an <img> of it.
         }
-        return url;
+        return image_id(url);
     }
 
     std::pair<std::string, double> container::font_of(const ::litehtml::uint_ptr font) const {

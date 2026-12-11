@@ -358,16 +358,41 @@ int main() {
         }
     }
 
+    SECTION("The options' CSS wins over the document's stylesheets and attributes, not over its style=\"\"");
+    {
+        // Html2Pdf's stylesheet overrides a page's own CSS, and a cell's own text-align still counts
+        // (sc-mdpdf's right-aligned columns and page numbers).
+        sc::litehtml::html::options settings;
+        settings.css = "td { text-align: left } .forced { text-align: left !important }";
+        const std::string cells = "<table style='width: 300px'><tr><td style='text-align: right'>Inline</td></tr>"
+                                  "<tr><td class='styled'>Styled</td></tr><tr><td align='right'>Attribute</td></tr>"
+                                  "<tr><td class='forced' style='text-align: right'>Forced</td></tr></table>";
+        sc::litehtml::html page{"<style>.styled { text-align: right }</style>" + cells, settings};
+        page.layout(400);
+        const auto picture = page.drawing();
+        std::map<std::string, double> left;
+        for (const auto &item: picture.items())
+            if (const auto *text = std::get_if<sc::graphics::label>(&item)) left[text->text.content] = text->text.position.x();
+        CHECK_LT(200.0, left["Inline"]);
+        CHECK_LT(left["Styled"], 50.0);
+        CHECK_LT(left["Attribute"], 50.0);
+        CHECK_LT(left["Forced"], 50.0);
+    }
+
     SECTION("A table's text is the size of the text around it, as in browsers");
     {
-        sc::litehtml::html page{"<!DOCTYPE html><body style='font-size: 10pt'><p>Words</p><table><tr><td>Cell</td></tr></table></body>"};
-        page.layout(400);
-        double words = 0, cell = 0;
-        const auto picture = page.drawing(); // kept: items() refers into it
-        for (const auto &item: picture.items())
-            if (const auto *text = std::get_if<sc::graphics::label>(&item)) (text->text.content == "Cell" ? cell : words) = text->text.font.size;
-        CHECK_LT(0.0, words);
-        CHECK_EQ(cell, words);
+        // Also without a <!DOCTYPE html> (quirks mode, where browsers give tables "medium"): pages
+        // print fragments.
+        for (const std::string doctype: {"<!DOCTYPE html>", ""}) {
+            sc::litehtml::html page{doctype + "<body style='font-size: 10pt'><p>Words</p><table><tr><td>Cell</td></tr></table></body>"};
+            page.layout(400);
+            double words = 0, cell = 0;
+            const auto picture = page.drawing(); // kept: items() refers into it
+            for (const auto &item: picture.items())
+                if (const auto *text = std::get_if<sc::graphics::label>(&item)) (text->text.content == "Cell" ? cell : words) = text->text.font.size;
+            CHECK_LT(0.0, words);
+            CHECK_EQ(cell, words);
+        }
     }
 
     SECTION("Built-in fonts: CSS families as Helvetica, Times or Courier, Adobe's widths");

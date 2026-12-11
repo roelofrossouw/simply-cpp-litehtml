@@ -55,8 +55,8 @@ namespace sc::litehtml::detail {
         [[nodiscard]] const std::string &problem() const { return problem_; }
 
         // The settings' viewport height, or an A-series page's proportions.
-        // The URL an inline <svg>'s picture is kept under, read the first time.
-        [[nodiscard]] std::string inline_picture(const std::string &xml);
+        // The image id of an inline <svg>'s picture, read the first time.
+        [[nodiscard]] ::litehtml::uint_ptr inline_picture(const std::string &xml);
 
         // A font's family and size in px, for what an inline <svg> inherits.
         [[nodiscard]] std::pair<std::string, double> font_of(::litehtml::uint_ptr font) const;
@@ -70,7 +70,8 @@ namespace sc::litehtml::detail {
 
         ::litehtml::pixel_t text_width(const char *text, ::litehtml::uint_ptr font) override;
 
-        void draw_text(::litehtml::uint_ptr hdc, const char *text, ::litehtml::uint_ptr font, ::litehtml::web_color colour, const ::litehtml::position &pos) override;
+        void draw_text(::litehtml::uint_ptr hdc, const char *text, ::litehtml::uint_ptr font, ::litehtml::web_color colour, const ::litehtml::position &pos,
+                       const ::litehtml::clipping *clip) override;
 
         ::litehtml::pixel_t pt_to_px(float pt) const override;
 
@@ -78,26 +79,35 @@ namespace sc::litehtml::detail {
 
         const char *get_default_font_name() const override;
 
-        void draw_list_marker(::litehtml::uint_ptr hdc, const ::litehtml::list_marker &marker) override;
+        void draw_list_marker(::litehtml::uint_ptr hdc, const ::litehtml::list_marker &marker, const ::litehtml::clipping *clip) override;
 
-        void load_image(const char *src, const char *baseurl, bool redraw_on_ready) override;
+        ::litehtml::uint_ptr load_image(const std::string &src, const std::string &baseurl, bool redraw_on_ready) override;
 
-        void get_image_size(const char *src, const char *baseurl, ::litehtml::size &size) override;
+        void get_image_size(::litehtml::uint_ptr image, ::litehtml::size &size) override;
 
-        void draw_image(::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer, const std::string &url, const std::string &base_url) override;
+        void draw_image(::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer, ::litehtml::uint_ptr image, const ::litehtml::clipping *clip) override;
 
-        void draw_solid_fill(::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer, const ::litehtml::web_color &colour) override;
+        void draw_solid_fill(::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer, const ::litehtml::web_color &colour,
+                             const ::litehtml::clipping *clip) override;
 
         void draw_linear_gradient(::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,
-                                  const ::litehtml::background_layer::linear_gradient &gradient) override;
+                                  const ::litehtml::background_layer::linear_gradient &gradient, const ::litehtml::clipping *clip) override;
 
         void draw_radial_gradient(::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,
-                                  const ::litehtml::background_layer::radial_gradient &gradient) override;
+                                  const ::litehtml::background_layer::radial_gradient &gradient, const ::litehtml::clipping *clip) override;
 
         void draw_conic_gradient(::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,
-                                 const ::litehtml::background_layer::conic_gradient &gradient) override;
+                                 const ::litehtml::background_layer::conic_gradient &gradient, const ::litehtml::clipping *clip) override;
 
-        void draw_borders(::litehtml::uint_ptr hdc, const ::litehtml::borders &borders, const ::litehtml::position &draw_pos, bool root) override;
+        void draw_borders(::litehtml::uint_ptr hdc, const ::litehtml::borders &borders, const ::litehtml::position &draw_pos, bool root,
+                          const ::litehtml::clipping *clip) override;
+
+        // A one-line <select>'s chevron and a checked checkbox's tick, as lines in the colour.
+        void draw_combobox_marker(::litehtml::uint_ptr hdc, const ::litehtml::position &pos, const ::litehtml::web_color &colour,
+                                  const ::litehtml::clipping *clip) override;
+
+        void draw_checkbox_marker(::litehtml::uint_ptr hdc, const ::litehtml::position &pos, const ::litehtml::web_color &colour,
+                                  const ::litehtml::clipping *clip) override;
 
         void set_caption(const char *text) override;
 
@@ -114,10 +124,6 @@ namespace sc::litehtml::detail {
         void transform_text(std::string &text, ::litehtml::text_transform tt) override;
 
         void import_css(std::string &text, const std::string &url, std::string &baseurl) override;
-
-        void set_clip(const ::litehtml::position &pos, const ::litehtml::border_radiuses &radius) override;
-
-        void del_clip() override;
 
         void get_viewport(::litehtml::position &viewport) const override;
 
@@ -141,13 +147,17 @@ namespace sc::litehtml::detail {
         std::string base_url_; // a <base href>, else the settings'
         std::vector<std::optional<font_entry> > fonts_; // a font's handle is its index + 1
         std::shared_ptr<picture_store> pictures_; // the settings' image cache's, or the document's own
-        int clips_ = 0; // pushed on the target and not yet popped
+        std::vector<std::string> images_; // an image's id is its index + 1, its resolved URL here
+        std::map<std::string, ::litehtml::uint_ptr> image_ids_;
         std::string problem_;
 
         [[nodiscard]] std::string resolved(const char *src, const char *baseurl) const;
         static picture qr_picture(std::string_view url);
 
         [[nodiscard]] const picture *find(const std::string &url) const;
+        [[nodiscard]] const picture *find(::litehtml::uint_ptr image) const;
+        // The id litehtml knows a resolved URL's image by.
+        ::litehtml::uint_ptr image_id(const std::string &url);
 
         [[nodiscard]] static double standard_width(const font_entry &entry, std::string_view text);
 

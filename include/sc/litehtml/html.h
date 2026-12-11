@@ -44,7 +44,8 @@ namespace sc::litehtml {
     using html_fetcher = std::function<std::optional<std::string>(const std::string &resolved)>;
 
     struct html_options {
-        /// CSS after the browser's defaults and before the document's own.
+        /// CSS over the browser's defaults and the document's own stylesheets and attributes (its
+        /// rules win over theirs), but not over an element's style="" (unless !important).
         std::string css;
         /// What relative URLs are resolved against: a folder or file, or an http(s) URL. An image or
         /// stylesheet given as an absolute path that is a file on this machine ("/var/www/logo.png")

@@ -14,11 +14,12 @@ it to write HTML as pages of a PDF.
 **sc-litehtml is Apache-2.0.** litehtml (BSD-3-Clause) and the gumbo HTML
 parser it ships (Apache-2.0) are vendored in `third_party/litehtml`, a git
 subtree of [litehtml/litehtml](https://github.com/litehtml/litehtml) (master;
-only its engine: upstream's containers/, doc/, support/ and Visual Studio files
+only its engine: upstream's containers/, doc/, support/, tests/ and Visual Studio files
 are removed, so drop them again after a subtree pull), and compiled into this module's libraries.
-Two changes of ours are in it until a subtree pull brings upstream's own: an image's intrinsic
-size is the size it's shown at, and flex containers take `gap`, `row-gap` and `column-gap` (also
-the old `grid-gap` names), as upstream did after our copy was taken. Their headers stay out of the installed
+Two changes of ours are in it (marked "sc-litehtml:"): an image with an auto height under a fixed
+`max-height` is as wide as it's shown (a wide logo in a table cell), and the options' CSS ranks
+below an element's `style=""` but above the document's own stylesheets, as before upstream's
+cascade scopes. Their headers stay out of the installed
 ones: `sc::litehtml::html` is all a program sees, so another engine can take
 litehtml's place behind it.
 

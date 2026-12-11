@@ -9,8 +9,8 @@ target_compile_definitions(test-html PRIVATE SC_TEST_CHARTS="${CMAKE_CURRENT_SOU
 # litehtml's own render tests, drawn by sc-litehtml (upstream.cpp): litehtml-tests at the commit our
 # litehtml pins (third_party/litehtml/CMakeLists.txt), downloaded once into ~/.cache/simply-cpp.
 # Without it (offline), test-upstream says so and passes. It checks the pages in upstream/pages.txt.
-set(LITEHTML_TESTS_COMMIT 8bb5f1bf4888e40a536ceb92ccc8c43c8701fb97)
-set(LITEHTML_TESTS_SHA256 4a5d7e69ffdfe60268da3c072111ed23617377ddf35aeae967eee034c3c78225)
+set(LITEHTML_TESTS_COMMIT 5d9f5b7a27e0ca1514c30ba938f92083a2e28743)
+set(LITEHTML_TESTS_SHA256 06a07060ca2fa3086456fa9e51fe3ae0c9d415acfeb2ccc2bd6cb2708b99ce83)
 if (DEFINED ENV{HOME})
     set(litehtml_tests_cache "$ENV{HOME}/.cache/simply-cpp")
 else ()

@@ -24,8 +24,10 @@ namespace sc::litehtml {
             html_data(const std::string_view text, html::options settings) : host(std::move(settings)) {
                 const auto &css = host.settings().css;
                 // litehtml's own defaults, but tables inherit their font size, as browsers do in standards
-                // mode (litehtml always gives them "medium", as browsers do only in quirks mode).
-                static const std::string defaults = std::string{::litehtml::master_css} + "\ntable { font-size: inherit; }\n";
+                // mode, also in a document without a <!DOCTYPE html> (quirks mode, where litehtml gives
+                // them "medium" as browsers do): pages print fragments. More specific than litehtml's
+                // quirks rule, which comes after these.
+                static const std::string defaults = std::string{::litehtml::master_css} + "\nhtml table, html caption { font-size: inherit; }\n";
                 // Inline <svg> elements are taken out and drawn as pictures (inline_svg.h).
                 auto taken = take_svg(text);
                 host.inline_svgs = std::move(taken.svgs);
