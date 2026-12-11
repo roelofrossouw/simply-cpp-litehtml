@@ -3,6 +3,7 @@
 #include "css_parser.h"
 #include "internal.h"
 #include "document.h"
+#include <algorithm>
 #include <set>
 
 namespace litehtml
@@ -19,6 +20,20 @@ namespace litehtml
             // :where() and its arguments add nothing  https://www.w3.org/TR/selectors-4/#zero-matches
             if(attr.type == select_pseudo_class && attr.name == _where_)
             {
+                continue;
+            }
+            if(attr.type == select_pseudo_class && is_one_of(attr.name, _is_, _not_, _has_))
+            {
+                selector_specificity max_specificity;
+                for(const auto& argument : attr.selector_list)
+                {
+                    argument->calc_specificity();
+                    if(argument->m_specificity > max_specificity)
+                    {
+                        max_specificity = argument->m_specificity;
+                    }
+                }
+                m_specificity += max_specificity;
                 continue;
             }
             if(attr.type == select_id)
@@ -412,6 +427,8 @@ namespace litehtml
         return selector;
     }
 
+    css_selector::vector parse_relative_selector_list(const css_token_vector& tokens, document_mode mode);
+
     css_attribute_selector parse_function_pseudo_class(const css_token& token, document_mode mode)
     {
         std::string name = lowcase(token.name());
@@ -446,6 +463,16 @@ namespace litehtml
             }
             return selector;
         }
+        if(name == "has") // https://www.w3.org/TR/selectors-4/#relational
+        {
+            css_attribute_selector selector(select_pseudo_class, name);
+            selector.selector_list = parse_relative_selector_list(token.value, mode);
+            if(selector.selector_list.empty())
+            {
+                return {};
+            }
+            return selector;
+        }
         if(name == "lang") // https://www.w3.org/TR/selectors-4/#the-lang-pseudo
         {
             css_attribute_selector selector(select_pseudo_class, name);
@@ -473,11 +500,13 @@ namespace litehtml
             "focus",
             "focus-visible",
             "focus-within",
-            // Form state pseudo-classes: matched against the checked/disabled
-            // ATTRIBUTES kept in sync by the embedding application (litehtml
-            // has no UI state of its own).
+            // Form state pseudo-classes. :checked/:disabled/:enabled are matched against
+            // the attributes; :placeholder-shown is derived from the control's
+            // current value and placeholder attribute.
             "checked",
             "disabled",
+            "enabled",
+            "placeholder-shown",
             // Tree-Structural pseudo-classes  https://www.w3.org/TR/selectors-4/#structural-pseudos
             "root",
             "empty",
@@ -840,6 +869,67 @@ namespace litehtml
         return result;
     }
 
+    bool contains_has_function(const css_token_vector& tokens)
+    {
+        for(const auto& token : tokens)
+        {
+            if(token.type == CV_FUNCTION && lowcase(token.name()) == "has")
+            {
+                return true;
+            }
+            if(contains_has_function(token.value))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    css_selector::vector parse_relative_selector_list(const css_token_vector& tokens, document_mode mode)
+    {
+        css_selector::vector result;
+        for(const auto& relative_tokens : parse_comma_separated_list(tokens))
+        {
+            if(contains_has_function(relative_tokens))
+            {
+                return {};
+            }
+
+            int index = 0;
+            skip_whitespace(relative_tokens, index);
+            if(index == static_cast<int>(relative_tokens.size()))
+            {
+                return {};
+            }
+
+            css_combinator leading_combinator = combinator_descendant;
+            const auto&    first              = at(relative_tokens, index);
+            if(is_one_of(first.ch, '>', '+', '~'))
+            {
+                leading_combinator = static_cast<css_combinator>(first.ch);
+                index++;
+                skip_whitespace(relative_tokens, index);
+            }
+
+            css_token_vector selector_tokens(relative_tokens.begin() + index, relative_tokens.end());
+            auto             selector = parse_complex_selector(selector_tokens, mode);
+            if(!selector || has_selector(*selector, select_pseudo_element))
+            {
+                return {};
+            }
+
+            // The leftmost node has no preceding selector, so its combinator stores the anchor relation.
+            css_selector* first_selector = selector.get();
+            while(first_selector->m_left)
+            {
+                first_selector = first_selector->m_left.get();
+            }
+            first_selector->m_combinator = leading_combinator;
+            result.push_back(selector);
+        }
+        return result;
+    }
+
     bool css_selector::parse(const std::string& text, document_mode mode)
     {
         auto tokens = normalize(text, f_componentize);
@@ -850,6 +940,45 @@ namespace litehtml
         }
         *this = *ptr;
         return true;
+    }
+
+    bool has_selection_pseudo_element(const css_element_selector& selector)
+    {
+        return std::any_of(selector.m_attrs.begin(), selector.m_attrs.end(), [](const css_attribute_selector& attr) {
+            return attr.type == select_pseudo_element && attr.name == _selection_;
+        });
+    }
+
+    bool is_universal_selection_selector(const css_selector& selector)
+    {
+        if(selector.m_left || selector.m_right.m_tag != star_id)
+        {
+            return false;
+        }
+        bool has_selection = false;
+        for(const auto& attr : selector.m_right.m_attrs)
+        {
+            if(attr.type == select_pseudo_element && attr.name == _selection_)
+            {
+                has_selection = true;
+            } else
+            {
+                return false;
+            }
+        }
+        return has_selection;
+    }
+
+    css_selector selector_without_selection_pseudo_element(const css_selector& selector)
+    {
+        css_selector result = selector;
+        auto&        attrs  = result.m_right.m_attrs;
+        attrs.erase(std::remove_if(attrs.begin(), attrs.end(),
+                                   [](const css_attribute_selector& attr) {
+                                       return attr.type == select_pseudo_element && attr.name == _selection_;
+                                   }),
+                    attrs.end());
+        return result;
     }
 
 } // namespace litehtml

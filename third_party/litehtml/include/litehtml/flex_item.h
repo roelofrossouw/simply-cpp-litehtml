@@ -3,6 +3,7 @@
 
 #include "formatting_context.h"
 #include "render_item.h"
+#include <optional>
 
 namespace litehtml
 {
@@ -21,6 +22,10 @@ namespace litehtml
      */
     class flex_item
     {
+        std::optional<containing_block_context> m_last_layout;
+        position                                m_last_position;
+        margins                                 m_last_margins;
+
       public:
         std::shared_ptr<render_item> el;
 
@@ -71,12 +76,14 @@ namespace litehtml
         }
         void            init(const litehtml::containing_block_context& self_size, flex_align_items align_items,
                              litehtml::formatting_context* fmt_ctx);
-        virtual void    apply_main_auto_margins()                    = 0;
-        virtual bool    apply_cross_auto_margins(pixel_t cross_size) = 0;
-        virtual void    set_main_position(pixel_t pos)               = 0;
-        virtual void    set_cross_position(pixel_t pos)              = 0;
-        virtual pixel_t get_el_main_size()                           = 0;
-        virtual pixel_t get_el_cross_size()                          = 0;
+        void            render(pixel_t x, pixel_t y, const containing_block_context& size, formatting_context* fmt_ctx);
+        bool            can_reuse_layout() const;
+        virtual void    apply_main_auto_margins()                     = 0;
+        virtual bool    apply_cross_auto_margins(const flex_line& ln) = 0;
+        virtual void    set_main_position(pixel_t pos)                = 0;
+        virtual void    set_cross_position(pixel_t pos)               = 0;
+        virtual pixel_t get_el_main_size()                            = 0;
+        virtual pixel_t get_el_cross_size()                           = 0;
 
         void    place(flex_line& ln, pixel_t main_pos, const containing_block_context& self_size,
                       formatting_context* fmt_ctx);
@@ -106,7 +113,7 @@ namespace litehtml
         }
 
         void    apply_main_auto_margins() override;
-        bool    apply_cross_auto_margins(pixel_t cross_size) override;
+        bool    apply_cross_auto_margins(const flex_line& ln) override;
         void    set_main_position(pixel_t pos) override;
         void    set_cross_position(pixel_t pos) override;
         pixel_t get_el_main_size() override;
@@ -133,7 +140,7 @@ namespace litehtml
         }
 
         void    apply_main_auto_margins() override;
-        bool    apply_cross_auto_margins(pixel_t cross_size) override;
+        bool    apply_cross_auto_margins(const flex_line& ln) override;
         void    set_main_position(pixel_t pos) override;
         void    set_cross_position(pixel_t pos) override;
         pixel_t get_el_main_size() override;
