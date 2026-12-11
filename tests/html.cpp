@@ -242,6 +242,67 @@ int main() {
         }
     }
 
+    SECTION("Flex gap: gap, row-gap and column-gap between items and lines");
+    {
+        const auto lefts = [](const sc::litehtml::html &page, const std::string &selector) {
+            std::vector<double> out;
+            for (const auto &found: page.select(selector)) out.push_back(found.box().left());
+            return out;
+        };
+        const auto tops = [](const sc::litehtml::html &page, const std::string &selector) {
+            std::vector<double> out;
+            for (const auto &found: page.select(selector)) out.push_back(found.box().top());
+            return out;
+        };
+        const std::string items = "<i></i><i></i><i></i>";
+        const std::string css = "<style>body { margin: 0 } i { display: block; width: 50px; height: 20px }</style>";
+
+        // Between items on a row, not before the first or after the last.
+        sc::litehtml::html row{css + "<div style='display: flex; gap: 10px'>" + items + "</div>"};
+        row.layout(400);
+        CHECK(lefts(row, "i") == std::vector<double>({0, 60, 120}));
+
+        // column-gap alone, as a percentage of the width; normal is none; the old grid-column-gap name.
+        sc::litehtml::html percent{css + "<div style='display: flex; width: 200px; column-gap: 10%'>" + items + "</div>"
+                                   "<div id='normal' style='display: flex; gap: normal'>" + items + "</div>"
+                                   "<div id='old' style='display: flex; grid-column-gap: 4px'>" + items + "</div>"};
+        percent.layout(400);
+        CHECK(lefts(percent, "div:first-child i") == std::vector<double>({0, 70, 140}));
+        CHECK(lefts(percent, "#normal i") == std::vector<double>({0, 50, 100}));
+        CHECK(lefts(percent, "#old i") == std::vector<double>({0, 54, 108}));
+
+        // Wrapping: the gap counts when a line fills (50 + 10 + 50 > 100), and row-gap parts the lines.
+        sc::litehtml::html wrap{css + "<div style='display: flex; flex-wrap: wrap; width: 100px; gap: 5px 10px'>" + items + "</div><p>x</p>"};
+        wrap.layout(400);
+        CHECK(lefts(wrap, "i") == std::vector<double>({0, 0, 0}));
+        CHECK(tops(wrap, "i") == std::vector<double>({0, 25, 50}));
+        CHECK_EQ(wrap.select("div")[0].box().height(), 70.0);
+        sc::litehtml::html two{css + "<div style='display: flex; flex-wrap: wrap; width: 115px; gap: 5px 10px'>" + items + "</div>"};
+        two.layout(400);
+        CHECK(lefts(two, "i") == std::vector<double>({0, 60, 0}));
+        CHECK(tops(two, "i") == std::vector<double>({0, 0, 25}));
+
+        // A column: row-gap between the items, in the container's height.
+        sc::litehtml::html column{css + "<div style='display: flex; flex-direction: column; row-gap: 8px'>" + items + "</div>"};
+        column.layout(400);
+        CHECK(tops(column, "i") == std::vector<double>({0, 28, 56}));
+        CHECK_EQ(column.select("div")[0].box().height(), 76.0);
+
+        // Growing items share what the gaps leave; centred items stay centred with them.
+        sc::litehtml::html grow{css + "<div style='display: flex; width: 220px; gap: 10px'><b style='flex: 1'></b><b style='flex: 1'></b></div>"
+                                "<div style='display: flex; width: 220px; gap: 20px; justify-content: center'>" + items + "</div>"};
+        grow.layout(400);
+        CHECK_EQ(grow.select("b")[0].box().width(), 105.0);
+        CHECK_EQ(grow.select("b")[1].box().left(), 115.0);
+        CHECK(lefts(grow, "div:last-child i") == std::vector<double>({15, 85, 155}));
+
+        // sc-webframe's chart legend: centred, wrapping, gap: .25rem 1rem.
+        sc::litehtml::html legend{"<style>body { margin: 0 }</style><div style='display:flex;flex-wrap:wrap;justify-content:center;"
+                                  "gap:.25rem 1rem;margin-top:.5rem;font-size:.875rem'><span id='a'>sent</span><span id='b'>failed</span></div>"};
+        legend.layout(400);
+        CHECK_NEAR(legend.select("#b")[0].box().left() - legend.select("#a")[0].box().right(), 16.0, 0.01);
+    }
+
     SECTION("qr: images: a QR code from the URI's data, drawn as shapes, shaped as a data: URI");
     {
         const std::string link = "https://example.com/invoice/123";

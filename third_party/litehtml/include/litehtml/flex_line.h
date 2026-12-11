@@ -21,6 +21,13 @@ namespace litehtml
         baseline last_baseline;
         bool     reverse_main;
         bool     reverse_cross;
+        pixel_t  main_gap = 0; // sc-litehtml: the container's gap between items on the main axis
+
+        // The gaps between this line's items.
+        pixel_t gap_size() const
+        {
+            return items.size() > 1 ? main_gap * static_cast<int>(items.size() - 1) : pixel_t(0);
+        }
 
         flex_line(bool _reverse_main, bool _reverse_cross) :
             reverse_main(_reverse_main),

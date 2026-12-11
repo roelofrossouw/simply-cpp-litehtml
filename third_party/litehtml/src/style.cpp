@@ -100,6 +100,7 @@ namespace litehtml
 
         {_flex_,            {_flex_grow_, _flex_shrink_, _flex_basis_}                                                },
         {_flex_flow_,       {_flex_direction_, _flex_wrap_}                                                           },
+        {_gap_,             {_row_gap_, _column_gap_}                                                                 },
 
         {_text_decoration_,
          {_text_decoration_color_, _text_decoration_line_, _text_decoration_style_, _text_decoration_thickness_}      },
@@ -551,6 +552,34 @@ namespace litehtml
 
         case _flex_flow_:
             parse_flex_flow(value, important);
+            break;
+
+        // sc-litehtml: gap, row-gap and column-gap (and their old grid-* names), for flex containers. <length-percentage
+        // [0,inf]> or normal (0); gap is row-gap then column-gap, one value for both. As upstream's (litehtml 2026-11).
+        case _row_gap_:
+        case _column_gap_:
+        case _grid_row_gap_:
+        case _grid_column_gap_:
+            {
+                constexpr auto gap_keywords = split_css_values<1>("normal");
+                add_length_property(name == _grid_row_gap_ ? _row_gap_ : name == _grid_column_gap_ ? _column_gap_ : name, val,
+                                    gap_keywords, f_length_percentage | f_positive, important);
+            }
+            break;
+
+        case _gap_:
+        case _grid_gap_:
+            {
+                constexpr auto gap_keywords = split_css_values<1>("normal");
+                css_length     gaps[2];
+                if(!value.empty() && value.size() <= 2 &&
+                   gaps[0].from_token(value[0], f_length_percentage | f_positive, gap_keywords) &&
+                   (value.size() == 1 || gaps[1].from_token(value[1], f_length_percentage | f_positive, gap_keywords)))
+                {
+                    add_parsed_property(_row_gap_, property_value(gaps[0], important));
+                    add_parsed_property(_column_gap_, property_value(value.size() == 1 ? gaps[0] : gaps[1], important));
+                }
+            }
             break;
 
         case _align_items_:

@@ -96,6 +96,8 @@ namespace litehtml
         caption_side m_caption_side = caption_side_top;
 
         int m_order = 0;
+        css_length m_row_gap;    // sc-litehtml: a flex container's gaps; normal (predefined) is 0
+        css_length m_column_gap;
 
         void      compute_font(const html_tag* el, const std::shared_ptr<document>& doc);
         void      compute_background(const html_tag* el, const std::shared_ptr<document>& doc);
@@ -240,6 +242,9 @@ namespace litehtml
         flex_align_content   get_flex_align_content() const;
 
         int  get_order() const;
+        // sc-litehtml: a flex container's row-gap and column-gap in px, percentages of base; normal is 0.
+        pixel_t get_row_gap(pixel_t base) const;
+        pixel_t get_column_gap(pixel_t base) const;
         void set_order(int order);
 
         int                   get_text_decoration_line() const;
@@ -689,6 +694,16 @@ namespace litehtml
     inline void css_properties::set_caption_side(caption_side side)
     {
         m_caption_side = side;
+    }
+
+    inline pixel_t css_properties::get_row_gap(pixel_t base) const
+    {
+        return m_row_gap.is_predefined() ? pixel_t(0) : m_row_gap.calc_percent(base);
+    }
+
+    inline pixel_t css_properties::get_column_gap(pixel_t base) const
+    {
+        return m_column_gap.is_predefined() ? pixel_t(0) : m_column_gap.calc_percent(base);
     }
 
     inline int css_properties::get_order() const

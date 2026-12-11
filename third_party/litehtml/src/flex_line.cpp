@@ -350,7 +350,7 @@ void litehtml::flex_line::init(pixel_t container_main_size, bool fit_container, 
     {
         if(!fit_container)
         {
-            distribute_free_space(container_main_size);
+            distribute_free_space(container_main_size - gap_size());
         }
         cross_size = 0;
         main_size  = 0;
@@ -507,7 +507,7 @@ void litehtml::flex_line::init(pixel_t container_main_size, bool fit_container, 
 
         if(!fit_container)
         {
-            distribute_free_space(container_main_size);
+            distribute_free_space(container_main_size - gap_size());
         }
 
         if(!max_cross_size.is_default() && cross_size > max_cross_size)
@@ -524,9 +524,9 @@ litehtml::pixel_t litehtml::flex_line::calculate_items_position(pixel_t         
                                                                 formatting_context*             fmt_ctx)
 {
     /// Distribute main axis free space for auto-margins
-    pixel_t free_main_size = container_main_size - main_size;
+    pixel_t free_main_size = container_main_size - main_size - gap_size();
     distribute_main_auto_margins(free_main_size);
-    free_main_size = container_main_size - main_size;
+    free_main_size = container_main_size - main_size - gap_size();
 
     /// Fix justify-content property
     switch(justify_content)
@@ -621,7 +621,7 @@ litehtml::pixel_t litehtml::flex_line::calculate_items_position(pixel_t         
             item_remainder -= distribute_step;
         }
         item->place(*this, main_pos, self_size, fmt_ctx);
-        main_pos += item->get_el_main_size() + add_after_item;
+        main_pos += item->get_el_main_size() + add_after_item + main_gap;
         if(add_after_item > 0_px && item_remainder > 0_px)
         {
             main_pos       += distribute_step;
