@@ -256,9 +256,15 @@ void litehtml::render_item_image::calc_intrinsic_size()
     pixel_t     intrinsic_width = sz.width;
     const auto& width           = css().get_width();
     const auto& height          = css().get_height();
+    // sc-litehtml: an auto height under a fixed max-height scales the width too, as browsers show it:
+    // a wide logo with max-height in a table cell sized the column for its natural width.
+    const auto& max_height        = css().get_max_height();
+    const bool  fixed_height      = !height.is_predefined() && !height.has_percentage();
+    const bool  capped_auto_height = height.is_predefined() && !max_height.is_predefined() &&
+                                    !max_height.has_percentage() && !max_height.is_intrinsic_sizing();
     if((width.is_auto_or_none() || width.is_intrinsic_sizing() || css().get_min_width().is_intrinsic_sizing() ||
         css().get_max_width().is_intrinsic_sizing()) &&
-       sz.height != 0_px && !height.is_predefined() && !height.has_percentage())
+       sz.height != 0_px && (fixed_height || capped_auto_height))
     {
         const auto doc   = src_el()->get_document();
         const auto bound = [&](const css_length& value) -> std::optional<pixel_t> {
@@ -273,7 +279,8 @@ void litehtml::render_item_image::calc_intrinsic_size()
             return std::max(0_px, doc->to_pixels(value, css().get_font_metrics(), 0_px) - box_sizing_height());
         };
         auto intrinsic_height =
-            std::max(0_px, doc->to_pixels(height, css().get_font_metrics(), 0_px) - box_sizing_height());
+            fixed_height ? std::max(0_px, doc->to_pixels(height, css().get_font_metrics(), 0_px) - box_sizing_height())
+                         : sz.height;
         if(const auto maximum = bound(css().get_max_height()))
         {
             intrinsic_height = std::min(intrinsic_height, *maximum);

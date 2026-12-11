@@ -32,8 +32,10 @@ namespace litehtml
         cascade_scope_user_agent = 0,
         cascade_scope_presentational_hints,
         cascade_scope_author,
-        cascade_scope_inline,
+        // sc-litehtml: the user stylesheet (sc::litehtml::html::options::css) wins over the document's
+        // own stylesheets but not over its style="" attributes, as before upstream's cascade scopes.
         cascade_scope_user,
+        cascade_scope_inline,
     };
 
     struct property_value
