@@ -437,10 +437,18 @@ namespace sc::litehtml::detail {
 
     ::litehtml::pixel_t container::text_width(const char *text, const ::litehtml::uint_ptr font) {
         if (font == 0 || font > fonts_.size() || !fonts_[font - 1] || !text || !*text) return 0;
-        const auto &entry = *fonts_[font - 1];
-        if (entry.standard) return px(standard_width(entry, text));
-        const double measured = entry.font.width(text);
-        return px(measured > 0 ? measured : std::char_traits<char>::length(text) * entry.font.size * 0.5);
+        auto &entry = *fonts_[font - 1];
+        const std::string_view words{text};
+        if (const auto found = entry.widths.find(words); found != entry.widths.end()) return found->second;
+        ::litehtml::pixel_t width;
+        if (entry.standard) {
+            width = px(standard_width(entry, words));
+        } else {
+            const double measured = entry.font.width(text);
+            width = px(measured > 0 ? measured : words.size() * entry.font.size * 0.5);
+        }
+        entry.widths.emplace(words, width);
+        return width;
     }
 
     void container::draw_text(const ::litehtml::uint_ptr hdc, const char *text, const ::litehtml::uint_ptr font, const ::litehtml::web_color colour,

@@ -64,6 +64,16 @@ namespace litehtml
         std::shared_ptr<render_item>  m_root_render;
         document_container*           m_container;
         fonts_map                     m_fonts;
+        // sc-litehtml: the fonts looked up last, most recent first, found again by comparing their
+        // fields rather than building their key (a string of every field, most of what finding a
+        // font cost). Only an identical description matches, which has the same key.
+        struct recent_font
+        {
+            font_description descr;
+            uint_ptr         font = 0;
+            font_metrics     metrics;
+        };
+        std::vector<recent_font> m_recent_fonts;
         css_text::vector              m_css;
         litehtml::css                 m_styles;
         litehtml::web_color           m_def_color;

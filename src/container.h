@@ -17,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace sc::litehtml::detail {
@@ -151,12 +152,21 @@ namespace sc::litehtml::detail {
         void get_language(std::string &language, std::string &culture) const override;
 
     private:
+        // Hashes a std::string and a std::string_view alike, to look text up without a copy.
+        struct text_hash {
+            using is_transparent = void;
+            std::size_t operator()(const std::string_view text) const noexcept { return std::hash<std::string_view>{}(text); }
+        };
+
         struct font_entry {
             sc::graphics::font font;
             std::optional<sc::graphics::standard_font> standard; // with builtin_fonts: the built-in font it is
             int decoration = 0; // ::litehtml::text_decoration_line flags
             ::litehtml::web_color decoration_colour;
             double ascent = 0, descent = 0, x_height = 0;
+            // Widths measured, by text: a document repeats its words, and measuring them in the
+            // font (its fallback faces' runs) was a good part of reading a long one.
+            std::unordered_map<std::string, ::litehtml::pixel_t, text_hash, std::equal_to<>> widths;
         };
 
         html::options settings_;

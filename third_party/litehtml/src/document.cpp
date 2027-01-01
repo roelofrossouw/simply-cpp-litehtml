@@ -669,19 +669,54 @@ namespace litehtml
             return 0;
         }
 
+        const auto same = [](const font_description& a, const font_description& b) {
+            const auto same_length = [](const css_length& x, const css_length& y) {
+                return x.is_predefined() == y.is_predefined() &&
+                       (x.is_predefined() ? x.predef() == y.predef() : x.val() == y.val() && x.units() == y.units());
+            };
+            return a.size == b.size && a.weight == b.weight && a.style == b.style && a.decoration_line == b.decoration_line &&
+                   a.decoration_style == b.decoration_style && a.decoration_color == b.decoration_color &&
+                   a.emphasis_color == b.emphasis_color && a.emphasis_position == b.emphasis_position &&
+                   same_length(a.decoration_thickness, b.decoration_thickness) && a.family == b.family &&
+                   a.emphasis_style == b.emphasis_style;
+        };
+        for(size_t i = 0; i < m_recent_fonts.size(); ++i)
+        {
+            if(same(m_recent_fonts[i].descr, descr))
+            {
+                std::rotate(m_recent_fonts.begin(), m_recent_fonts.begin() + static_cast<std::ptrdiff_t>(i),
+                            m_recent_fonts.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+                if(fm)
+                {
+                    *fm = m_recent_fonts.front().metrics;
+                }
+                return m_recent_fonts.front().font;
+            }
+        }
+
         auto key = descr.hash();
 
-        auto el = m_fonts.find(key);
-
+        font_metrics metrics;
+        uint_ptr     font = 0;
+        auto         el   = m_fonts.find(key);
         if(el != m_fonts.end())
         {
-            if(fm)
-            {
-                *fm = el->second.metrics;
-            }
-            return el->second.font;
+            metrics = el->second.metrics;
+            font    = el->second.font;
+        } else
+        {
+            font = add_font(descr, &metrics);
         }
-        return add_font(descr, fm);
+        if(fm)
+        {
+            *fm = metrics;
+        }
+        m_recent_fonts.insert(m_recent_fonts.begin(), recent_font{descr, font, metrics});
+        if(m_recent_fonts.size() > 8)
+        {
+            m_recent_fonts.pop_back();
+        }
+        return font;
     }
 
     pixel_t document::render(pixel_t max_width, render_type rt)
