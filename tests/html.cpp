@@ -11,20 +11,35 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace {
     // A 3 by 2 PNG.
     const std::string png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEUlEQVR4nGP4z8DAgMAgyAAAO9gF+4ea2nQAAAAASUVORK5CYII=";
 
-    template<typename Item>
-    std::size_t count(const sc::graphics::drawing &picture) {
-        return static_cast<std::size_t>(std::ranges::count_if(picture.items(), [](const auto &item) { return std::holds_alternative<Item>(item); }));
+    // What a drawing shows, its insets (shared SVG images) drawn as their own items.
+    sc::graphics::drawing flat(const sc::graphics::drawing &picture) {
+        struct expanding final : sc::graphics::drawing {
+            using drawing::drawing;
+            void paint_drawing(const std::shared_ptr<const sc::graphics::drawing> &shared, const sc::transform &placement) override {
+                canvas::paint_drawing(shared, placement);
+            }
+        } out{picture.page()};
+        out.draw(picture);
+        return out;
     }
 
-    bool has_text(const sc::graphics::drawing &picture, const std::string &word) {
+    template<typename Item>
+    std::size_t count(const sc::graphics::drawing &picture) {
+        return static_cast<std::size_t>(std::ranges::count_if(flat(picture).items(), [](const auto &item) { return std::holds_alternative<Item>(item); }));
+    }
+
+    bool has_text(const sc::graphics::drawing &shown, const std::string &word) {
+        const auto picture = flat(shown);
         return std::ranges::any_of(picture.items(), [&](const auto &item) {
             const auto *text = std::get_if<sc::graphics::label>(&item);
             return text && text->text.content == word;
@@ -164,6 +179,22 @@ int main() {
         page.layout(300);
         CHECK_EQ(page.select("img")[0].box().width(), 40.0);
         CHECK_LT(std::size_t{0}, count<sc::graphics::drawable>(page.drawing()));
+
+        // Shown twice, as an image and a background: read once, drawn by reference both times.
+        const std::string uri = "data:image/svg+xml;base64," + sc::base64::encode(svg);
+        sc::litehtml::html twice{"<img src='" + uri + "'><div style='width: 80px; height: 40px; background: url(" + uri + ") no-repeat; background-size: 80px 40px'></div>"};
+        twice.layout(300);
+        const auto drawn = twice.drawing();
+        std::vector<const sc::graphics::inset *> insets;
+        for (const auto &item: drawn.items())
+            if (const auto *shared = std::get_if<sc::graphics::inset>(&item)) insets.push_back(shared);
+        CHECK_EQ(insets.size(), std::size_t{2});
+        if (insets.size() == 2) {
+            CHECK(insets[0]->picture == insets[1]->picture);
+            // Backgrounds are painted before inline content.
+            CHECK_NEAR(insets[0]->bounds().width() + insets[1]->bounds().width(), 120.0, 1e-6);
+            CHECK_NEAR(std::min(insets[0]->bounds().width(), insets[1]->bounds().width()), 40.0, 1e-6);
+        }
     }
 
     SECTION("Inline <svg>: a replaced element, drawn as the SVG image of the same text is");
@@ -185,7 +216,7 @@ int main() {
         CHECK_EQ(count<sc::graphics::drawable>(drawn), count<sc::graphics::drawable>(image_page.drawing())); // the rect and the path
         CHECK_LT(std::size_t{1}, count<sc::graphics::drawable>(drawn));
         // Its text drawn once, by the SVG (12 px, as it says), not also as the page's text.
-        const auto labels = std::ranges::count_if(drawn.items(), [](const auto &item) {
+        const auto labels = std::ranges::count_if(flat(drawn).items(), [](const auto &item) {
             const auto *text = std::get_if<sc::graphics::label>(&item);
             return text && text->text.content == "Inline svg text";
         });
@@ -200,6 +231,23 @@ int main() {
         CHECK_EQ(sized.select("svg")[0].box().width(), 400.0);
         CHECK_EQ(sized.select("svg")[0].box().height(), 100.0);
         CHECK_LT(std::size_t{0}, count<sc::graphics::drawable>(sized.drawing()));
+
+        // Sized in CSS units, as SVG reads width and height (an <img> takes pixels only).
+        sc::litehtml::html units{"<svg width='50mm' height='1in' viewBox='0 0 200 100'><rect width='200' height='100'/></svg>"};
+        units.layout(600);
+        CHECK_NEAR(units.select("svg")[0].box().width(), 50 / 25.4 * 96, 0.5);
+        CHECK_NEAR(units.select("svg")[0].box().height(), 96.0, 0.5);
+
+        // A <symbol> in one <svg>, drawn by <use> in another: ids are the page's, as browsers have them.
+        sc::litehtml::html symbols{"<svg width='0' height='0'><defs><linearGradient id='lg'><stop offset='0' stop-color='#0a0'/></linearGradient></defs>"
+                                   "<symbol id='sy' viewBox='0 0 100 100'><circle cx='50' cy='50' r='40' fill='url(#lg)'/></symbol></svg>"
+                                   "<svg width='80' height='80'><use href='#sy' width='80' height='80'/></svg>"
+                                   "<svg width='80' height='80'><use xlink:href='#sy' width='80' height='80'/></svg>"};
+        symbols.layout(300);
+        const auto used = flat(symbols.drawing());
+        CHECK_EQ(count<sc::graphics::drawable>(used), std::size_t{2});
+        for (const auto &item: used.items())
+            if (const auto *circle = std::get_if<sc::graphics::drawable>(&item)) CHECK_NEAR(circle->bounds().width(), 64.0, 0.5); // the symbol's viewBox fitted
 
         // What's inside doesn't reach the page: no title, no script text, no style for the HTML;
         // a nested <svg> is part of the outer one; the page's own elements after it stay.

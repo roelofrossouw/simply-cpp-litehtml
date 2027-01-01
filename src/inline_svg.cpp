@@ -6,6 +6,8 @@
 #include <cctype>
 #include <cstring>
 #include <memory>
+#include <set>
+#include <map>
 
 namespace sc::litehtml::detail {
     namespace {
@@ -68,11 +70,25 @@ namespace sc::litehtml::detail {
 
         struct writer {
             bool xlink = false; // an xlink: attribute somewhere, which needs its namespace declared
+            // Each element with an id, as XML: the first of each id, across the page's SVGs.
+            std::map<std::string, std::string> *ids = nullptr;
+            std::vector<std::string> own; // the ids in this SVG
 
             void element(std::string &out, const GumboNode &node) {
                 const auto &element = node.v.element;
                 const auto name = name_of(element);
                 if (name == "script") return; // a chart's data for its page script, say: nothing to draw
+                const auto start = out.size();
+                const char *id = nullptr;
+                if (const GumboAttribute *attribute = gumbo_get_attribute(&element.attributes, "id")) id = attribute->value;
+                serialise(out, element, name);
+                if (id && *id) {
+                    own.emplace_back(id);
+                    if (ids) ids->try_emplace(id, out.substr(start));
+                }
+            }
+
+            void serialise(std::string &out, const GumboElement &element, const std::string &name) {
                 out += '<';
                 out += name;
                 for (unsigned i = 0; i < element.attributes.length; ++i) {
@@ -111,6 +127,20 @@ namespace sc::litehtml::detail {
                 }
             }
         };
+
+        // The ids an SVG's XML refers to: href="#id" (xlink:href too) and url(#id).
+        std::vector<std::string> references(const std::string_view xml) {
+            std::vector<std::string> out;
+            for (const auto &[opening, closing]: {std::pair{std::string_view{"href=\"#"}, '"'}, std::pair{std::string_view{"url(#"}, ')'}}) {
+                for (auto at = xml.find(opening); at != std::string_view::npos; at = xml.find(opening, at + 1)) {
+                    const auto start = at + opening.size();
+                    const auto end = xml.find(closing, start);
+                    if (end == std::string_view::npos) break;
+                    out.emplace_back(trimmed(xml.substr(start, end - start)));
+                }
+            }
+            return out;
+        }
 
         // Where a node's source ends: after its end tag, else after the last of its children's.
         std::size_t end_of(const GumboNode &node, const char *base) {
@@ -196,10 +226,13 @@ namespace sc::litehtml::detail {
         std::vector<outermost> found;
         find_svg(*output->root, html.data(), found);
         std::size_t copied = 0;
+        std::map<std::string, std::string> ids; // every SVG's elements with ids, for the others to use
+        std::vector<std::vector<std::string> > own; // each SVG's own ids
         for (const auto &svg: found) {
             if (svg.start < copied) continue; // can't be: outermost ones don't overlap
             const auto &element = svg.node->v.element;
             writer write;
+            write.ids = &ids;
             svg_source source;
             bool has_xmlns = false;
             for (unsigned i = 0; i < element.attributes.length; ++i) {
@@ -223,8 +256,33 @@ namespace sc::litehtml::detail {
             if (!tag.ends_with("/>")) result.html += "</svg>";
             copied = svg.end;
             result.svgs.push_back(std::move(source));
+            own.push_back(std::move(write.own));
         }
         result.html += html.substr(copied);
+
+        // What an SVG uses from another on the page (a <symbol> in a hidden <svg>, drawn by <use> in
+        // the others, as browsers share ids across the document): copied into its <defs>, with
+        // what that uses in turn.
+        for (std::size_t i = 0; i < result.svgs.size(); ++i) {
+            auto &source = result.svgs[i];
+            std::set<std::string> have{own[i].begin(), own[i].end()};
+            std::string borrowed;
+            std::vector<std::string> wanted = references(source.inside);
+            while (!wanted.empty()) {
+                const std::string id = std::move(wanted.back());
+                wanted.pop_back();
+                if (have.contains(id)) continue;
+                const auto found_id = ids.find(id);
+                if (found_id == ids.end()) continue;
+                have.insert(id);
+                borrowed += found_id->second;
+                for (auto &more: references(found_id->second)) wanted.push_back(std::move(more));
+            }
+            if (borrowed.empty()) continue;
+            source.inside += "<defs>" + borrowed + "</defs>";
+            const bool declared = std::ranges::any_of(source.attributes, [](const auto &attribute) { return attribute.first == "xmlns:xlink"; });
+            if (!declared && borrowed.find("xlink:") != std::string::npos) source.attributes.emplace_back("xmlns:xlink", "http://www.w3.org/1999/xlink");
+        }
         return result;
     }
 }

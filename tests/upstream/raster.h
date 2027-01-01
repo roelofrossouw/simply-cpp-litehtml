@@ -228,6 +228,20 @@ namespace render_test {
             paint(cover(edges_of(boxes), sc::graphics::fill_rule::nonzero), item.fill, clip_of(item.clip));
         }
 
+        // A shared drawing, as its items through its placement; one without a clip of its own
+        // takes the inset's.
+        void draw(const sc::graphics::inset &item) {
+            if (!item.picture) return;
+            sc::graphics::drawing moved = *item.picture;
+            moved.apply(item.placement);
+            for (auto each: moved.items()) {
+                std::visit([&](auto &thing) {
+                    if (!thing.clip) thing.clip = item.clip;
+                }, each);
+                std::visit([&](const auto &thing) { draw(thing); }, each);
+            }
+        }
+
         void draw(const sc::graphics::figure &item) {
             const auto decoded = item.bitmap.type() == sc::graphics::bitmap::format::png ? decode_png(item.bitmap.bytes()) : std::nullopt;
             if (!decoded) {

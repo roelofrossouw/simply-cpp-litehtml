@@ -267,7 +267,7 @@ namespace sc::litehtml::detail {
 
         void draw_picture(sc::graphics::canvas &canvas, const picture &image, const rect &at) {
             if (image.raster) canvas.draw(*image.raster, at);
-            else canvas.draw(*image.vector, at);
+            else canvas.draw(image.vector, at); // by reference
         }
     }
 
@@ -331,7 +331,7 @@ namespace sc::litehtml::detail {
         const auto code = data.find('\0') == std::string::npos ? sc::qrencode::code{data, level} : sc::qrencode::code::binary(data, level);
         auto drawing = sc::graphics::drawing::from_svg(code.svg(std::nullopt, margin));
         const double side = 4.0 * (code.size() + 2 * margin);
-        return picture{std::nullopt, std::move(drawing), sc::size{side, side}};
+        return picture{std::nullopt, std::make_shared<const sc::graphics::drawing>(std::move(drawing)), sc::size{side, side}};
     }
 
     container::container(html::options settings)
@@ -502,11 +502,11 @@ namespace sc::litehtml::detail {
         try {
             if (sc::graphics::bitmap::recognised(*bytes)) {
                 sc::graphics::bitmap raster{*bytes};
-                slot = picture{raster, std::nullopt, raster.size()};
+                slot = picture{raster, nullptr, raster.size()};
             } else if (is_svg(*bytes)) {
                 auto vector = sc::graphics::drawing::from_svg(*bytes);
                 const auto page = vector.page().area() > 0 ? vector.page() : sc::size{vector.bounds().right(), vector.bounds().bottom()};
-                slot = picture{std::nullopt, std::move(vector), page};
+                slot = picture{std::nullopt, std::make_shared<const sc::graphics::drawing>(std::move(vector)), page};
             }
         } catch (const std::runtime_error &) {
             // Not an image we can read: left out, as a browser shows nothing for it.
@@ -792,6 +792,22 @@ namespace sc::litehtml::detail {
             inline_svg(const std::shared_ptr<::litehtml::document> &doc, container &host, const svg_source &source)
                 : el_image(doc), host_(host), source_(source) {}
 
+            // width and height as SVG reads them: CSS lengths (50mm, 2in, 3em), where <img> takes
+            // pixels and percentages only (those stay as el_image maps them).
+            void parse_attributes() override {
+                el_image::parse_attributes();
+                for (const auto &[name, property]: {std::pair{"width", ::litehtml::_width_}, std::pair{"height", ::litehtml::_height_}}) {
+                    const char *given = get_attr(name);
+                    if (!given) continue;
+                    std::string_view text{given};
+                    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+                    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+                    const bool unit = !text.empty() && std::isalpha(static_cast<unsigned char>(text.back())) && text != "auto" &&
+                                      (std::isdigit(static_cast<unsigned char>(text.front())) || text.front() == '.');
+                    if (unit) add_attr_property(property, ::litehtml::tokenize(std::string{text}));
+                }
+            }
+
             void compute_styles(const bool recursive) override {
                 el_image::compute_styles(recursive);
                 std::vector<std::pair<std::string, std::string> > inherited;
@@ -846,7 +862,7 @@ namespace sc::litehtml::detail {
         try {
             auto vector = sc::graphics::drawing::from_svg(xml);
             const auto page = vector.page().area() > 0 ? vector.page() : sc::size{vector.bounds().right(), vector.bounds().bottom()};
-            slot = picture{std::nullopt, std::move(vector), page};
+            slot = picture{std::nullopt, std::make_shared<const sc::graphics::drawing>(std::move(vector)), page};
         } catch (const std::runtime_error &) {
             // Not SVG it can read: nothing drawn, as for an <img> of it.
         }

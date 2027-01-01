@@ -13,6 +13,7 @@
 #include <sc/graphics/standard_font.h>
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -22,10 +23,11 @@ namespace sc::litehtml::detail {
     inline ::litehtml::pixel_t px(const double value) { return static_cast<float>(value); }
     inline double value(const ::litehtml::pixel_t length) { return static_cast<float>(length); }
 
-    // An image a document uses: a PNG or JPEG, or an SVG read as a drawing; its size in px.
+    // An image a document uses: a PNG or JPEG, or an SVG read as a drawing; its size in px. The
+    // drawing is shared by every place that shows it, so a PDF writes it once.
     struct picture {
         std::optional<sc::graphics::bitmap> raster;
-        std::optional<sc::graphics::drawing> vector;
+        std::shared_ptr<const sc::graphics::drawing> vector;
         sc::size size;
     };
 

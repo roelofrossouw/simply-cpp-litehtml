@@ -14,7 +14,7 @@ find_or_install_package(sc-geometry simply-cpp-geometry-dev simply-cpp-geometry 
 # sc::http::client fetches what a page links to over HTTP (sc-http).
 find_or_install_package(sc-http simply-cpp-http-dev simply-cpp-http 4.0.0)
 # sc::canvas, fonts, bitmaps and drawings: what a page is drawn with.
-find_or_install_package(sc-graphics simply-cpp-graphics-dev simply-cpp-graphics 8.0.0)
+find_or_install_package(sc-graphics simply-cpp-graphics-dev simply-cpp-graphics 9.0.0) # 9.0.0: shared drawings (insets), canvas::paint_drawing()
 # qr: images: a QR code made from the URI's data (sc-core and zlib underneath).
 find_or_install_package(sc-qrencode simply-cpp-qrencode-dev simply-cpp-qrencode 5.0.0)
 
@@ -60,4 +60,4 @@ add_sc_example(sc-litehtml-demo)
 
 # sc-graphics' code in this library falls back to an emoji font, which its package brings.
 package_sc_module(DEPENDS fonts-noto-color-emoji "simply-cpp-http (>= 4.0.0~)"
-        DEV_DEPENDS "simply-cpp-dev (>= 4.0.0~)" "simply-cpp-geometry-dev (>= 1.0.0~)" "simply-cpp-http-dev (>= 4.0.0~)" "simply-cpp-graphics-dev (>= 8.0.0~)" "simply-cpp-qrencode-dev (>= 5.0.0~)")
+        DEV_DEPENDS "simply-cpp-dev (>= 4.0.0~)" "simply-cpp-geometry-dev (>= 1.0.0~)" "simply-cpp-http-dev (>= 4.0.0~)" "simply-cpp-graphics-dev (>= 9.0.0~)" "simply-cpp-qrencode-dev (>= 5.0.0~)")
