@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sc::litehtml::detail {
@@ -38,6 +39,12 @@ namespace sc::litehtml::detail {
         std::map<std::string, std::string> problems;
         // Inline <svg> documents, by their XML: the URL their picture is kept under.
         std::map<std::string, std::string> inline_svgs;
+        // Long data: URIs taken out of a document's HTML and CSS (container::shortened()), each kept once:
+        // the page holds "sc-data:<n>" in their place, n their place in data_uris. litehtml copies an
+        // image's URL into every element that uses it, so a 400 kB background on 700 boxes was 280 MB
+        // a copy, and it kept several.
+        std::map<std::string, std::size_t, std::less<> > data_uri_ids;
+        std::vector<const std::string *> data_uris;
     };
 
     class container final : public ::litehtml::document_container {
@@ -55,6 +62,11 @@ namespace sc::litehtml::detail {
         // The first image this document needs and can't have (a qr: URI's data too long), as an
         // error's message; empty when there's none.
         [[nodiscard]] const std::string &problem() const { return problem_; }
+        // text (HTML or CSS) with each long data: URI in url(...) or a src attribute replaced by a short
+        // "sc-data:<n>" URL, which load_image() reads as the URI. Shorter ones are left as they are.
+        [[nodiscard]] std::string shortened(std::string_view text);
+        // url as the page gave it: the data: URI a short URL from shortened() stands for, else url.
+        [[nodiscard]] std::string original(std::string_view url) const;
 
         // The settings' viewport height, or an A-series page's proportions.
         // The image id of an inline <svg>'s picture, read the first time.
@@ -160,6 +172,8 @@ namespace sc::litehtml::detail {
         [[nodiscard]] const picture *find(::litehtml::uint_ptr image) const;
         // The id litehtml knows a resolved URL's image by.
         ::litehtml::uint_ptr image_id(const std::string &url);
+        // The data: URI a short URL from shortened() stands for; nothing for any other URL.
+        [[nodiscard]] const std::string *data_uri(std::string_view url) const;
 
         [[nodiscard]] static double standard_width(const font_entry &entry, std::string_view text);
 

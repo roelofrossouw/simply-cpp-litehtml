@@ -197,6 +197,51 @@ int main() {
         }
     }
 
+    SECTION("Long data: URIs are kept once, wherever the page gives them, and read as themselves");
+    {
+        // Over 256 characters, so taken out of the HTML and CSS (container::shortened()).
+        const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><!--)" + std::string(400, 'x') +
+                                R"(--><rect width="40" height="20" fill="red"/></svg>)";
+        const std::string uri = "data:image/svg+xml;base64," + sc::base64::encode(svg);
+        std::vector<std::string> fetched;
+        sc::litehtml::html::options settings;
+        settings.fetch = [&](const std::string &url) -> std::optional<std::string> {
+            fetched.push_back(url);
+            return sc::litehtml::html::default_fetch(url);
+        };
+        settings.css = ".o{width:40px;height:20px;background-image:url( '" + uri + "' );background-repeat:no-repeat}";
+        std::string boxes;
+        for (int i = 0; i < 30; ++i) boxes += "<div class=d></div>";
+        const std::string text = "<style>.d{width:40px;height:20px;background:url(\"" + uri + "\") no-repeat}</style>" + boxes +
+                                 "<div class=o></div><div style='width:40px;height:20px;background:url(" + uri + ") no-repeat'></div>"
+                                 "<img src=" + uri + "><img SRC = \"" + uri + "\"><p>" + uri + "</p>";
+        sc::litehtml::html page{text, settings};
+        page.layout(300);
+        CHECK_EQ(fetched.size(), std::size_t{1});
+        if (!fetched.empty()) CHECK_EQ(fetched[0], uri); // the URI itself, not the short URL
+        const auto drawn = page.drawing();
+        std::vector<const sc::graphics::inset *> insets;
+        for (const auto &item: drawn.items())
+            if (const auto *shared = std::get_if<sc::graphics::inset>(&item)) insets.push_back(shared);
+        CHECK_EQ(insets.size(), std::size_t{34}); // 30 + the options' class + style="" + two <img>
+        CHECK(std::ranges::all_of(insets, [&](const auto *shared) { return shared->picture == insets[0]->picture; }));
+        CHECK_EQ(page.select("img")[1].box().width(), 40.0);
+        // The page holds a short URL in the URI's place; attribute() gives the URI as written.
+        CHECK_EQ(page.select("img")[0].attribute("src").value_or(""), uri);
+        CHECK_EQ(page.select("img")[1].attribute("src").value_or(""), uri);
+        CHECK(has_text(drawn, uri)); // text that isn't an image's URL stays as written
+
+        // Documents sharing an image cache share the URIs too: fetched once for both.
+        fetched.clear();
+        settings.images = sc::litehtml::image_cache{};
+        sc::litehtml::html header{"<img src='" + uri + "'>", settings}, body{"<div class=o></div>", settings};
+        header.layout(300);
+        body.layout(300);
+        CHECK_EQ(fetched.size(), std::size_t{1});
+        CHECK_EQ(count<sc::graphics::drawable>(header.drawing()), std::size_t{1});
+        CHECK_EQ(count<sc::graphics::drawable>(body.drawing()), std::size_t{1});
+    }
+
     SECTION("Inline <svg>: a replaced element, drawn as the SVG image of the same text is");
     {
         const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100" viewBox="0 0 300 100">)"

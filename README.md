@@ -55,6 +55,9 @@ takes its first installed family, else its generic one. Stylesheets
 data: URIs, local files and http(s) (sc-core's `sc::http::client`). Documents given the
 same `options.images` (an `sc::litehtml::image_cache`) read each image once and draw
 the same bitmap, which a PDF then holds once: for a header laid out on every page.
+A long data: URI (256 characters or more) in `url(...)` or a `src` attribute is kept once
+for the document, not copied into every element that uses it: a 340 kB background on 731
+boxes peaked at 767 MB, now 90 MB. `element::attribute()` still gives the URI as written.
 
 An image whose URL starts with `qr:` is a QR code of what follows (sc-qrencode), drawn as vector
 shapes, written like a data: URI: `qr:[correction=L|M|Q|H][;margin=N][;base64],<data>`, e.g.

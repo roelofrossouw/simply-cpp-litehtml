@@ -22,7 +22,8 @@ namespace sc::litehtml {
             double fitted = 0; // what render() found the content needs
 
             html_data(const std::string_view text, html::options settings) : host(std::move(settings)) {
-                const auto &css = host.settings().css;
+                // Long data: URIs kept once, not copied into every element that uses them (shortened()).
+                const auto css = host.shortened(host.settings().css);
                 // litehtml's own defaults, but tables inherit their font size, as browsers do in standards
                 // mode, also in a document without a <!DOCTYPE html> (quirks mode, where litehtml gives
                 // them "medium" as browsers do): pages print fragments. More specific than litehtml's
@@ -31,6 +32,7 @@ namespace sc::litehtml {
                 // Inline <svg> elements are taken out and drawn as pictures (inline_svg.h).
                 auto taken = take_svg(text);
                 host.inline_svgs = std::move(taken.svgs);
+                taken.html = host.shortened(taken.html);
                 document = ::litehtml::document::createFromString(::litehtml::estring{std::move(taken.html), ::litehtml::encoding::utf_8}, &host, defaults, css);
                 if (!host.problem().empty()) throw std::invalid_argument(host.problem());
             }
@@ -100,8 +102,12 @@ namespace sc::litehtml {
     }
 
     std::optional<std::string> html::element::attribute(const std::string_view name) const {
-        const char *value = node_of(node_).get_attr(std::string{name}.c_str());
+        const auto &node = node_of(node_);
+        const char *value = node.get_attr(std::string{name}.c_str());
         if (!value) return std::nullopt;
+        // A long data: URI the page holds as a short URL (container::shortened()): the URI as written.
+        if (const auto document = node.get_document())
+            if (const auto *host = dynamic_cast<const detail::container *>(document->container())) return host->original(value);
         return std::string{value};
     }
 

@@ -477,9 +477,88 @@ namespace sc::litehtml::detail {
     }
 
 
+    namespace {
+        constexpr std::string_view data_token = "sc-data:";
+
+        bool same_letters(const std::string_view text, const std::string_view lower) {
+            return text.size() == lower.size() && std::ranges::equal(text, lower, [](const unsigned char a, const unsigned char b) { return std::tolower(a) == b; });
+        }
+
+        std::size_t find_data(const std::string_view text, std::size_t from) {
+            for (; from + 5 <= text.size(); ++from)
+                if (same_letters(text.substr(from, 5), "data:")) return from;
+            return std::string_view::npos;
+        }
+    }
+
+    std::string container::shortened(const std::string_view text) {
+        // Shorter ones cost little to copy, and a page's own small icons stay readable in its HTML.
+        constexpr std::size_t shortest = 256;
+        const auto space = [](const char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
+        std::string out;
+        std::size_t copied = 0;
+        for (auto at = find_data(text, 0); at != std::string_view::npos; at = find_data(text, at)) {
+            // What comes before it: url( or src=, maybe a quote and spaces between.
+            auto before = at;
+            while (before > 0 && space(text[before - 1])) --before;
+            char quote = 0;
+            if (before > 0 && (text[before - 1] == '"' || text[before - 1] == '\'')) {
+                quote = text[--before];
+                while (before > 0 && space(text[before - 1])) --before;
+            }
+            const bool in_url = before >= 4 && same_letters(text.substr(before - 4, 4), "url(");
+            bool in_src = false;
+            if (!in_url && before > 0 && text[before - 1] == '=') {
+                auto name = before - 1;
+                while (name > 0 && space(text[name - 1])) --name;
+                in_src = name >= 3 && same_letters(text.substr(name - 3, 3), "src") && (name == 3 || space(text[name - 4]));
+            }
+            std::size_t end = std::string_view::npos;
+            if (in_url || in_src) {
+                if (quote) end = text.find(quote, at);
+                else
+                    end = static_cast<std::size_t>(std::find_if(text.begin() + at, text.end(), [&](const char c) { return space(c) || c == (in_url ? ')' : '>'); }) - text.begin());
+            }
+            // Left alone: not an image's URL, too short, or with escapes or entities litehtml would read.
+            if (end == std::string_view::npos || end > text.size() || end - at < shortest ||
+                text.substr(at, end - at).find_first_of("\\&") != std::string_view::npos) {
+                at += 5;
+                continue;
+            }
+            const auto uri = text.substr(at, end - at);
+            auto found = pictures_->data_uri_ids.find(uri);
+            if (found == pictures_->data_uri_ids.end()) {
+                found = pictures_->data_uri_ids.emplace(std::string{uri}, pictures_->data_uris.size()).first;
+                pictures_->data_uris.push_back(&found->first);
+            }
+            if (out.empty()) out.reserve(text.size() / 2);
+            out.append(text.substr(copied, at - copied)).append(data_token).append(std::to_string(found->second));
+            copied = at = end;
+        }
+        if (copied == 0) return std::string{text};
+        out.append(text.substr(copied));
+        return out;
+    }
+
+    const std::string *container::data_uri(const std::string_view url) const {
+        if (!url.starts_with(data_token)) return nullptr;
+        std::size_t n = 0;
+        const auto digits = url.substr(data_token.size());
+        const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), n);
+        return error == std::errc{} && end == digits.data() + digits.size() && n < pictures_->data_uris.size() ? pictures_->data_uris[n] : nullptr;
+    }
+
+    std::string container::original(const std::string_view url) const {
+        const auto *data = data_uri(url);
+        return data ? *data : std::string{url};
+    }
+
     ::litehtml::uint_ptr container::load_image(const std::string &src, const std::string &baseurl, bool) {
         const auto url = resolved(src.c_str(), baseurl.c_str());
         if (url.empty()) return 0;
+        // A data: URI shortened() took out: read as itself, kept under the short URL.
+        const auto *data = data_uri(url);
+        const std::string &source = data ? *data : url;
         const auto id = image_id(url);
         if (const auto known = pictures_->problems.find(url); known != pictures_->problems.end()) {
             if (problem_.empty()) problem_ = known->second;
@@ -491,13 +570,13 @@ namespace sc::litehtml::detail {
             try {
                 slot = qr_picture(url);
             } catch (const std::exception &failure) {
-                const auto shown = url.size() > 60 ? url.substr(0, 57) + "..." : url;
+                const auto shown = source.size() > 60 ? source.substr(0, 57) + "..." : source;
                 pictures_->problems[url] = "sc::litehtml::html: image " + shown + ": " + failure.what();
                 if (problem_.empty()) problem_ = pictures_->problems[url];
             }
             return id;
         }
-        const auto bytes = settings_.fetch(url);
+        const auto bytes = settings_.fetch(source);
         if (!bytes || bytes->empty()) return id;
         try {
             if (sc::graphics::bitmap::recognised(*bytes)) {
@@ -776,7 +855,7 @@ namespace sc::litehtml::detail {
 
     void container::import_css(std::string &text, const std::string &url, std::string &baseurl) {
         const auto where = resolved(url.c_str(), baseurl.c_str());
-        text = settings_.fetch(where).value_or("");
+        text = shortened(settings_.fetch(where).value_or(""));
         baseurl = where; // what the stylesheet's own URLs are relative to
     }
 
