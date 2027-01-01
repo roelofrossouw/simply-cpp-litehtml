@@ -335,6 +335,30 @@ int main() {
         }
     }
 
+    SECTION("CSS radial-gradient(): a radial gradient fill, a circle or an ellipse");
+    {
+        sc::litehtml::html page{"<body style='margin:0'><div style='width:200px;height:100px;background:radial-gradient(circle closest-side, white, blue)'></div>"
+                                "<div style='width:200px;height:100px;background:radial-gradient(closest-side, white, red)'></div></body>"};
+        page.layout(300);
+        std::vector<sc::graphics::gradient> found;
+        const auto drawn = flat(page.drawing());
+        for (const auto &item: drawn.items())
+            if (const auto *shape = std::get_if<sc::graphics::drawable>(&item); shape && shape->appearance.fill().gradient())
+                found.push_back(*shape->appearance.fill().gradient());
+        CHECK_EQ(found.size(), std::size_t{2});
+        if (found.size() == 2 && found[0].radial() && found[1].radial()) {
+            const auto &circle = *found[0].radial(), &ellipse = *found[1].radial();
+            CHECK_NEAR(circle.offset_of({100, 50}).value_or(-1), 0.0, 1e-6); // the box's centre
+            CHECK_NEAR(circle.offset_of({150, 50}).value_or(-1), 1.0, 1e-6); // closest side: 50 away
+            CHECK_NEAR(circle.offset_of({100, 100}).value_or(-1), 1.0, 1e-6);
+            CHECK_NEAR(ellipse.offset_of({200, 150}).value_or(-1), 1.0, 1e-6); // 100 wide, 50 high
+            CHECK_NEAR(ellipse.offset_of({100, 125}).value_or(-1), 0.5, 1e-6);
+            CHECK(found[1].colour_at(sc::point{100, 150}) == sc::color::White);
+        } else {
+            CHECK(false); // both radial
+        }
+    }
+
     SECTION("Flex gap: gap, row-gap and column-gap between items and lines");
     {
         const auto lefts = [](const sc::litehtml::html &page, const std::string &selector) {

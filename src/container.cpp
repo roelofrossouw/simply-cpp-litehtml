@@ -667,7 +667,7 @@ namespace sc::litehtml::detail {
 
     namespace {
         // A gradient sc::graphics::canvas can't draw yet, as the colour halfway through it.
-        // TODO: radial and conic gradients.
+        // TODO: conic gradients.
         ::litehtml::web_color middle_colour(const ::litehtml::background_layer::gradient_base &gradient) {
             if (gradient.color_points.empty()) return {0, 0, 0, 0};
             std::vector<sc::graphics::linear_gradient::stop> stops;
@@ -680,7 +680,23 @@ namespace sc::litehtml::detail {
 
     void container::draw_radial_gradient(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,
                                          const ::litehtml::background_layer::radial_gradient &gradient, const ::litehtml::clipping *clip) {
-        draw_solid_fill(hdc, layer, middle_colour(gradient), clip);
+        if (gradient.color_points.empty()) return;
+        auto &canvas = canvas_of(hdc);
+        clip_chain clipped{canvas, clip};
+        const radii corners = radii_of(layer.border_radius);
+        const rect visible = visible_of(layer);
+        clip_scope shape_clip{canvas, rounded(corners) ? box_path(rect_of(layer.border_box), corners) : path{}};
+        std::vector<sc::graphics::radial_gradient::stop> stops;
+        for (const auto &point: gradient.color_points) stops.push_back({point.offset, colour_of(point.color)});
+        // A circle or an ellipse: the unit circle scaled to its radii, placed at its centre for the
+        // origin box's tile and moved along for each other, as linear ones are.
+        for (const auto &tile: tiles(layer)) {
+            const double dx = tile.left() - value(layer.origin_box.x), dy = tile.top() - value(layer.origin_box.y);
+            const auto placement = sc::transform::scale(std::max<double>(gradient.radius.x, 0.01), std::max<double>(gradient.radius.y, 0.01))
+                                       .then(sc::transform::translate(gradient.position.x + dx, gradient.position.y + dy));
+            const sc::graphics::radial_gradient paint{{0, 0}, 1, stops, placement};
+            canvas.draw(rect_path(tile.intersect(visible)), sc::graphics::appearance::filled(paint));
+        }
     }
 
     void container::draw_conic_gradient(const ::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,

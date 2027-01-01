@@ -1,7 +1,7 @@
 #pragma once
 
 // An sc::graphics::drawing drawn into pixels, for the render tests: shapes filled with antialiased coverage
-// (exact across a row, 4 rows a pixel), by their fill rule, in colours or linear gradients, through
+// (exact across a row, 4 rows a pixel), by their fill rule, in colours or gradients (linear or radial), through
 // their clips; images placed by their transforms; and text in the Ahem font as the boxes its glyphs
 // are. Other text isn't drawn: where it would be is masked(), to leave out of the comparison (its
 // glyphs, shaped and drawn by pango in the references, can't be matched without pango).
@@ -149,7 +149,7 @@ namespace render_test {
                     float amount = shape.at(x, y);
                     if (clip) amount *= std::min(clip->at(x, y), 1.0f);
                     if (amount <= 0) continue;
-                    const sc::color colour = fill.gradient() ? fill.gradient()->colour_at(fill.gradient()->offset_of({x + 0.5, y + 0.5})) : fill.colour();
+                    const sc::color colour = fill.gradient() ? fill.gradient()->colour_at(sc::point{x + 0.5, y + 0.5}).value_or(fill.colour()) : fill.colour();
                     blend(x, y, colour, amount);
                 }
         }
