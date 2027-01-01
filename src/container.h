@@ -113,6 +113,8 @@ namespace sc::litehtml::detail {
         void draw_conic_gradient(::litehtml::uint_ptr hdc, const ::litehtml::background_layer &layer,
                                  const ::litehtml::background_layer::conic_gradient &gradient, const ::litehtml::clipping *clip) override;
 
+        void push_transform(::litehtml::uint_ptr hdc, const ::litehtml::transform_matrix &matrix, const ::litehtml::clipping *outer) override;
+        void pop_transform(::litehtml::uint_ptr hdc) override;
         void draw_borders(::litehtml::uint_ptr hdc, const ::litehtml::borders &borders, const ::litehtml::position &draw_pos, bool root,
                           const ::litehtml::clipping *clip) override;
 
@@ -177,6 +179,20 @@ namespace sc::litehtml::detail {
 
         [[nodiscard]] static double standard_width(const font_entry &entry, std::string_view text);
 
-        [[nodiscard]] static sc::graphics::canvas &canvas_of(::litehtml::uint_ptr hdc) { return *reinterpret_cast<sc::graphics::canvas *>(hdc); }
+        // An element under a transform other than translations: what it draws, recorded apart and
+        // placed through the matrix when it's done (in a PDF a form, its text turned with it).
+        struct turned {
+            sc::transform placement;
+            const ::litehtml::clipping *outer = nullptr; // clips from here out go outside the transform
+            std::shared_ptr<sc::graphics::drawing> picture;
+        };
+        std::vector<turned> turned_;
+
+        // Where draw calls paint: the innermost transformed element's drawing, or the canvas.
+        [[nodiscard]] sc::graphics::canvas &canvas_of(::litehtml::uint_ptr hdc) {
+            return turned_.empty() ? *reinterpret_cast<sc::graphics::canvas *>(hdc) : *turned_.back().picture;
+        }
+        // Where a draw call's clip chain stops: clips past it are outside the innermost transform.
+        [[nodiscard]] const ::litehtml::clipping *outer_clip() const { return turned_.empty() ? nullptr : turned_.back().outer; }
     };
 }

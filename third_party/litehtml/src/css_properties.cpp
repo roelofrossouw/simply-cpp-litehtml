@@ -381,6 +381,17 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& 
     {
         doc->cvt_units(length, m_font_metrics, 0_px);
     }
+    m_transform_origin = el->get_property<length_vector>(
+        _transform_origin_, false, {css_length(50, css_units_percentage), css_length(50, css_units_percentage)},
+        offset(m_transform_origin));
+    if(m_transform_origin.size() != 2)
+    {
+        m_transform_origin = {css_length(50, css_units_percentage), css_length(50, css_units_percentage)};
+    }
+    for(auto& length : m_transform_origin)
+    {
+        doc->cvt_units(length, m_font_metrics, 0_px);
+    }
     m_content = el->get_property<std::string>(_content_, false, "", offset(m_content));
     m_cursor  = el->get_property<std::string>(_cursor_, true, "auto", offset(m_cursor));
 
@@ -976,6 +987,18 @@ void litehtml::css_properties::compute_flex(const html_tag* el, const document::
 }
 
 // https://www.w3.org/TR/css-values-4/#snap-a-length-as-a-border-width
+bool litehtml::css_properties::transform_is_translation() const
+{
+    for(size_t i = 0; i < m_transform.size(); i += 3)
+    {
+        if(static_cast<int>(m_transform[i].val()) != transform_translate)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 void litehtml::css_properties::snap_border_width(css_length& width, const std::shared_ptr<document>& doc)
 {
     if(width.is_predefined() || width.units() == css_units_percentage)

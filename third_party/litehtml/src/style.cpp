@@ -555,45 +555,177 @@ namespace litehtml
 
         case _transform_:
             {
-                length_vector translations;
+                // sc-litehtml: every transform function, as its code and arguments (see
+                // transform_function); upstream keeps translations only.
+                length_vector functions;
                 if(!is_one_of(ident, "none", "initial", "unset"))
                 {
+                    const auto number = [](const css_token& token, float& out) {
+                        if(token.type == NUMBER)
+                        {
+                            out = token.n.number;
+                            return true;
+                        }
+                        if(token.type == PERCENTAGE)
+                        {
+                            out = token.n.number / 100;
+                            return true;
+                        }
+                        return false;
+                    };
+                    const auto code = [](transform_function function) {
+                        return css_length(static_cast<float>(function), css_units_none);
+                    };
                     for(const auto& function : value)
                     {
                         if(function.type != CV_FUNCTION)
                         {
                             return;
                         }
-                        const auto  function_name = lowcase(function.name());
-                        const auto& args          = function.value;
-                        css_length  x(0), y(0);
-                        if(function_name == "translate")
+                        const auto function_name = lowcase(function.name());
+                        css_token_vector args;
+                        for(const auto& group : parse_comma_separated_list(function.value))
                         {
-                            if(args.size() != 1 && (args.size() != 3 || args[1].type != COMMA))
+                            css_token_vector kept = group;
+                            remove_whitespace(kept);
+                            if(kept.size() != 1)
                             {
                                 return;
                             }
-                            if(!x.from_token(args[0], f_length_percentage) ||
-                               (args.size() == 3 && !y.from_token(args[2], f_length_percentage)))
+                            args.push_back(kept[0]);
+                        }
+                        if(function_name == "translate" || function_name == "translatex" ||
+                           function_name == "translatey")
+                        {
+                            css_length x(0), y(0);
+                            if(function_name == "translate")
+                            {
+                                if(args.empty() || args.size() > 2 || !x.from_token(args[0], f_length_percentage) ||
+                                   (args.size() == 2 && !y.from_token(args[1], f_length_percentage)))
+                                {
+                                    return;
+                                }
+                            } else if(args.size() != 1 ||
+                                      !(function_name == "translatex" ? x : y).from_token(args[0], f_length_percentage))
                             {
                                 return;
                             }
-                        } else if(function_name == "translatex" || function_name == "translatey")
+                            functions.insert(functions.end(), {code(transform_translate), x, y});
+                        } else if(function_name == "scale" || function_name == "scalex" || function_name == "scaley")
                         {
-                            if(args.size() != 1 ||
-                               !(function_name == "translatex" ? x : y).from_token(args[0], f_length_percentage))
+                            float x = 1, y = 1;
+                            if(function_name == "scale")
+                            {
+                                if(args.empty() || args.size() > 2 || !number(args[0], x))
+                                {
+                                    return;
+                                }
+                                y = x;
+                                if(args.size() == 2 && !number(args[1], y))
+                                {
+                                    return;
+                                }
+                            } else if(args.size() != 1 || !number(args[0], function_name == "scalex" ? x : y))
                             {
                                 return;
+                            }
+                            functions.insert(functions.end(), {code(transform_scale), css_length(x, css_units_none),
+                                                               css_length(y, css_units_none)});
+                        } else if(function_name == "rotate" || function_name == "rotatez")
+                        {
+                            float angle = 0;
+                            if(args.size() != 1 || !parse_angle(args[0], angle))
+                            {
+                                return;
+                            }
+                            functions.insert(functions.end(), {code(transform_rotate), css_length(angle, css_units_none)});
+                        } else if(function_name == "skew" || function_name == "skewx" || function_name == "skewy")
+                        {
+                            float x = 0, y = 0;
+                            if(function_name == "skew")
+                            {
+                                if(args.empty() || args.size() > 2 || !parse_angle(args[0], x) ||
+                                   (args.size() == 2 && !parse_angle(args[1], y)))
+                                {
+                                    return;
+                                }
+                            } else if(args.size() != 1 || !parse_angle(args[0], function_name == "skewx" ? x : y))
+                            {
+                                return;
+                            }
+                            functions.insert(functions.end(), {code(transform_skew), css_length(x, css_units_none),
+                                                               css_length(y, css_units_none)});
+                        } else if(function_name == "matrix")
+                        {
+                            if(args.size() != 6)
+                            {
+                                return;
+                            }
+                            functions.push_back(code(transform_fn_matrix));
+                            for(const auto& arg : args)
+                            {
+                                if(arg.type != NUMBER)
+                                {
+                                    return;
+                                }
+                                functions.emplace_back(arg.n.number, css_units_none);
                             }
                         } else
                         {
                             return;
                         }
-                        translations.push_back(x);
-                        translations.push_back(y);
                     }
                 }
-                add_parsed_property(name, property_value(translations, important));
+                add_parsed_property(name, property_value(functions, important));
+                return;
+            }
+
+        case _transform_origin_:
+            {
+                // sc-litehtml: <x> <y> [<z>], each a keyword, a length or a percentage; z is ignored.
+                length_vector origin{css_length(50, css_units_percentage), css_length(50, css_units_percentage)};
+                if(!is_one_of(ident, "initial", "unset"))
+                {
+                    if(value.empty() || value.size() > 3)
+                    {
+                        return;
+                    }
+                    const auto keyword = [](const css_token& token) -> std::optional<std::pair<char, float>> {
+                        if(token.type != IDENT)
+                        {
+                            return std::nullopt;
+                        }
+                        const auto word = lowcase(token.ident());
+                        if(word == "left") return std::pair{'x', 0.0f};
+                        if(word == "right") return std::pair{'x', 100.0f};
+                        if(word == "top") return std::pair{'y', 0.0f};
+                        if(word == "bottom") return std::pair{'y', 100.0f};
+                        if(word == "center") return std::pair{'c', 50.0f};
+                        return std::nullopt;
+                    };
+                    const auto first = keyword(value[0]);
+                    const auto second = value.size() > 1 ? keyword(value[1]) : std::nullopt;
+                    // A vertical keyword first (or a horizontal one second) swaps them.
+                    const bool swapped = (first && first->first == 'y') || (second && second->first == 'x');
+                    for(size_t i = 0; i < std::min<size_t>(value.size(), 2); ++i)
+                    {
+                        const auto word = i == 0 ? first : second;
+                        css_length length;
+                        if(word)
+                        {
+                            length = css_length(word->second, css_units_percentage);
+                        } else if(!length.from_token(value[i], f_length_percentage))
+                        {
+                            return;
+                        }
+                        origin[(i == 1) != swapped ? 1 : 0] = length;
+                    }
+                    if(value.size() == 1 && first && first->first == 'y')
+                    {
+                        origin[0] = css_length(50, css_units_percentage);
+                    }
+                }
+                add_parsed_property(name, property_value(origin, important));
                 return;
             }
             //  =============================  SINGLE KEYWORD  =============================

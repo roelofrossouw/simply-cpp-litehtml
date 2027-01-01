@@ -307,6 +307,9 @@ namespace litehtml
         }
 
         bool has_transform() const;
+        // sc-litehtml: the matrix a transform other than translations is painted through, drawn at
+        // (x, y): transform-origin and the functions, in the container's coordinates.
+        transform_matrix paint_transform(pixel_t x, pixel_t y) const;
         bool is_viewport_fixed() const;
 
         // Calculates the position of the element in the document

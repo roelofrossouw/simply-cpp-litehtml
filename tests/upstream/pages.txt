@@ -143,7 +143,7 @@ test38.htm
 test41.htm
 test43.htm
 text-before-after.htm
-transform-translate.htm
+# transform-translate.htm: left out since rotate() is drawn (sc-litehtml 6.1.0): its reference ignores "translateY(8px) rotate(45deg)"
 
 # CSS 2.1
 css21/absolute-non-replaced-height-008.htm

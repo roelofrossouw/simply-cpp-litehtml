@@ -78,7 +78,11 @@ corners), list markers, and clips (`overflow: hidden`, rounded too). Images
 are PNG, JPEG (`sc::graphics::bitmap`) or SVG (drawn as shapes, staying vector). An inline
 `<svg>` is an image too, as in browsers: sized by its width and height attributes or by CSS
 (`width: 100%; height: auto` keeps its viewBox's proportions), drawn by the same SVG reader,
-and its text in the page's font unless it names one. Not yet:
+and its text in the page's font unless it names one. CSS `transform` (translate, rotate, scale,
+skew, matrix) about its `transform-origin`: translations move the box as litehtml lays it out; any
+other transform draws the element and all it holds through the matrix, as an inset (in a PDF, a form
+placed with the matrix, its text turned and still text). Canvases that expand insets (sc-image's
+raster) move and size text but don't turn its glyphs. Not yet:
 conic gradients (drawn in their middle colour), groove and ridge
 borders' two tones. Characters a font lacks come from a face that has them,
 and emoji are drawn in colour (sc-graphics 5.4.0).

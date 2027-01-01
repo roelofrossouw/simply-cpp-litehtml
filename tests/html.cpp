@@ -359,6 +359,77 @@ int main() {
         }
     }
 
+    SECTION("CSS transform: rotate, scale, skew and matrix drawn through it, about transform-origin; translations in layout");
+    {
+        // The box's bounds as drawn (insets expanded), and whether it went into an inset.
+        struct drawn_box {
+            sc::rect box;
+            bool inset = false;
+        };
+        const auto drawn = [](const std::string &style) {
+            sc::litehtml::html page{"<body style='margin:0'><div style='width:100px;height:50px;background:#f00;" + style + "'></div></body>"};
+            page.layout(300);
+            const auto picture = page.drawing();
+            drawn_box out;
+            for (const auto &item: picture.items()) out.inset = out.inset || std::holds_alternative<sc::graphics::inset>(item);
+            const auto expanded = flat(picture);
+            for (const auto &item: expanded.items())
+                if (const auto *shape = std::get_if<sc::graphics::drawable>(&item)) out.box = shape->bounds();
+            return out;
+        };
+        const auto near = [](const sc::rect &box, const double left, const double top, const double width, const double height) {
+            return std::abs(box.left() - left) < 1e-3 && std::abs(box.top() - top) < 1e-3 && std::abs(box.width() - width) < 1e-3 &&
+                   std::abs(box.height() - height) < 1e-3;
+        };
+        auto box = drawn("transform:rotate(90deg)"); // about its middle (50, 25)
+        CHECK(box.inset);
+        CHECK(near(box.box, 25, -25, 50, 100));
+        CHECK(near(drawn("transform:rotate(90deg);transform-origin:0 0").box, -50, 0, 50, 100));
+        CHECK(near(drawn("transform:rotate(0.25turn);transform-origin:left top").box, -50, 0, 50, 100));
+        CHECK(near(drawn("transform:rotate(90deg);transform-origin:right bottom").box, 100, -50, 50, 100));
+        CHECK(near(drawn("transform:scale(2)").box, -50, -25, 200, 100));
+        CHECK(near(drawn("transform:scale(50%, 2);transform-origin:0 0").box, 0, 0, 50, 100));
+        CHECK(near(drawn("transform:skewX(45deg);transform-origin:0 0").box, 0, 0, 150, 50));
+        CHECK(near(drawn("transform:matrix(1, 0, 0, 1, 10, 20)").box, 10, 20, 100, 50));
+        CHECK(near(drawn("transform:translate(50%) rotate(90deg)").box, 75, -25, 50, 100)); // percentages of the box
+        // Translations alone move the box in layout, as upstream does: no inset.
+        box = drawn("transform:translate(10px, 5px)");
+        CHECK(!box.inset);
+        CHECK(near(box.box, 10, 5, 100, 50));
+        // Not a transform: ignored.
+        box = drawn("transform:rotate(10px)");
+        CHECK(!box.inset);
+        CHECK(near(box.box, 0, 0, 100, 50));
+        CHECK(!drawn("transform:rotate(90deg);transform:none").inset);
+
+        // Text turns and grows with it: the inset's drawing holds it as written.
+        sc::litehtml::html text{"<body style='margin:0;font-size:10px'><div style='transform:scale(3)'>Made up</div></body>"};
+        text.layout(300);
+        const auto grown = flat(text.drawing());
+        bool found = false;
+        for (const auto &item: grown.items())
+            if (const auto *label = std::get_if<sc::graphics::label>(&item)) {
+                found = true;
+                CHECK_NEAR(label->text.font.size, 30.0, 1e-3);
+            }
+        CHECK(found);
+
+        // A clip from outside stays outside: on the inset, in the page's coordinates, not turned.
+        sc::litehtml::html clipped{"<body style='margin:0'><div style='width:100px;height:50px;overflow:hidden'>"
+                                   "<div style='width:100px;height:50px;background:#f00;transform:rotate(90deg)'></div></div></body>"};
+        clipped.layout(300);
+        const auto outer = clipped.drawing();
+        const sc::graphics::inset *placed = nullptr;
+        for (const auto &item: outer.items())
+            if (const auto *found_inset = std::get_if<sc::graphics::inset>(&item)) placed = found_inset;
+        CHECK(placed != nullptr && placed->clip.has_value());
+        if (placed && placed->clip) {
+            CHECK(near(placed->clip->bounds(), 0, 0, 100, 50));
+            for (const auto &item: placed->picture->items())
+                if (const auto *shape = std::get_if<sc::graphics::drawable>(&item)) CHECK(!shape->clip.has_value());
+        }
+    }
+
     SECTION("Flex gap: gap, row-gap and column-gap between items and lines");
     {
         const auto lefts = [](const sc::litehtml::html &page, const std::string &selector) {

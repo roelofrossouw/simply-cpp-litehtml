@@ -49,8 +49,11 @@ namespace litehtml
         box_sizing       m_box_sizing  = box_sizing_content_box;
         css_length       m_z_index     = 0;
         float            m_opacity     = 1.0f;
-        // Alternating x/y translations; an empty list is transform:none.
+        // sc-litehtml: the transform functions, each its code (transform_function, a css_length
+        // without units) and its arguments; an empty list is transform:none.
         length_vector           m_transform;
+        // sc-litehtml: transform-origin's x and y (the border box's middle by default).
+        length_vector           m_transform_origin;
         vertical_align          m_vertical_align = va_baseline;
         // vertical-align: <length-percentage>: the length (predefined otherwise), and how far it
         // raises the box (negative: lowers it)
@@ -212,6 +215,14 @@ namespace litehtml
         {
             return m_transform;
         }
+
+        const length_vector& get_transform_origin() const
+        {
+            return m_transform_origin;
+        }
+
+        // sc-litehtml: whether the transform only moves the box: applied in layout, as upstream does.
+        bool transform_is_translation() const;
 
         vertical_align get_vertical_align() const;
         pixel_t        get_vertical_align_shift() const;

@@ -110,6 +110,20 @@ namespace litehtml
         virtual void push_blend(litehtml::uint_ptr /*hdc*/, litehtml::mix_blend_mode /*mode*/) {}
         virtual void pop_blend(litehtml::uint_ptr /*hdc*/) {}
 
+        // sc-litehtml: CSS transforms other than translations (https://drafts.csswg.org/css-transforms-1/).
+        // litehtml calls push_transform() before drawing everything an element paints (its own box
+        // and its whole subtree, with its opacity, mask and blending) and pop_transform() after it.
+        // The container draws what comes between the two calls through the matrix, which already
+        // holds the transform-origin and the element's place. Clips in the chains passed meanwhile
+        // that are outer's or its ancestors' belong outside the transform: outer is what the
+        // element itself is drawn with. Calls nest. Translations alone are applied in layout
+        // instead, as upstream does, and never come here. Transforms never affect layout.
+        virtual void push_transform(litehtml::uint_ptr /*hdc*/, const litehtml::transform_matrix& /*matrix*/,
+                                    const litehtml::clipping* /*outer*/)
+        {
+        }
+        virtual void pop_transform(litehtml::uint_ptr /*hdc*/) {}
+
         // Draw the dropdown marker of a one-line select (a down-pointing chevron) inside pos.
         virtual void draw_combobox_marker(litehtml::uint_ptr hdc, const litehtml::position& pos,
                                           const litehtml::web_color& color, const litehtml::clipping* clip) = 0;

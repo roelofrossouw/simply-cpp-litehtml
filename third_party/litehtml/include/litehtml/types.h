@@ -704,6 +704,31 @@ namespace litehtml
 
     constexpr auto split_delims_spaces = " \t\r\n\f\v";
 
+    // sc-litehtml: a CSS transform function (https://drafts.csswg.org/css-transforms-1/), as the
+    // parsed transform list stores it: its code, as a css_length without units, then its arguments.
+    enum transform_function
+    {
+        transform_translate, // x, y: lengths or percentages of the border box
+        transform_scale,     // x, y: numbers
+        transform_rotate,    // degrees, clockwise
+        transform_skew,      // x, y: degrees
+        transform_fn_matrix, // a, b, c, d, e, f: numbers, e and f in pixels
+    };
+
+    // sc-litehtml: an affine transform in the container's coordinates: a point (x, y) lands at
+    // (a x + c y + e, b x + d y + f).
+    struct transform_matrix
+    {
+        double a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
+
+        // This transform after next: next is applied first.
+        transform_matrix after(const transform_matrix& next) const
+        {
+            return {a * next.a + c * next.b, b * next.a + d * next.b, a * next.c + c * next.d,
+                    b * next.c + d * next.d, a * next.e + c * next.f + e, b * next.e + d * next.f + f};
+        }
+    };
+
 } // namespace litehtml
 
 #endif // LITEHTML_TYPES_H

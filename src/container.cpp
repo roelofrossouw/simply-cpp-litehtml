@@ -195,9 +195,14 @@ namespace sc::litehtml::detail {
         // pops them when it goes. An empty box is pushed too: it hides what's drawn.
         class clip_chain {
         public:
-            clip_chain(sc::graphics::canvas &canvas, const ::litehtml::clipping *clip) : canvas_(canvas) {
+            // Up to stop (exclusive), where clips are another canvas's: a transformed element's outside.
+            clip_chain(sc::graphics::canvas &canvas, const ::litehtml::clipping *clip, const ::litehtml::clipping *stop = nullptr) : canvas_(canvas) {
                 std::vector<const ::litehtml::clipping *> nodes;
-                ::litehtml::clipping::apply(clip, [&](const ::litehtml::clipping &node) { nodes.push_back(&node); });
+                bool past = false;
+                ::litehtml::clipping::apply(clip, [&](const ::litehtml::clipping &node) {
+                    if (&node == stop) past = true;
+                    if (!past) nodes.push_back(&node);
+                });
                 for (auto node = nodes.rbegin(); node != nodes.rend(); ++node) {
                     canvas_.push_clip(clip_path(**node));
                     ++pushed_;
@@ -442,7 +447,7 @@ namespace sc::litehtml::detail {
                               const ::litehtml::position &pos, const ::litehtml::clipping *clip) {
         if (font == 0 || font > fonts_.size() || !fonts_[font - 1] || !text) return;
         auto &canvas = canvas_of(hdc);
-        clip_chain clipped{canvas, clip};
+        clip_chain clipped{canvas, clip, outer_clip()};
         const auto &entry = *fonts_[font - 1];
         const double baseline = value(pos.y + pos.height) - entry.descent;
         canvas.draw(sc::graphics::text{text, {pos.x, baseline}, entry.font}, colour_of(colour));
@@ -604,7 +609,7 @@ namespace sc::litehtml::detail {
         const auto *found = find(image);
         if (!found || value(layer.clip_box.width) <= 0 || value(layer.clip_box.height) <= 0) return;
         auto &canvas = canvas_of(hdc);
-        clip_chain clipped{canvas, clip};
+        clip_chain clipped{canvas, clip, outer_clip()};
         const auto placed = tiles(layer);
         clip_scope shape_clip{canvas, background_clip(layer, placed)};
         for (const auto &tile: placed) draw_picture(canvas, *found, tile);
@@ -612,7 +617,7 @@ namespace sc::litehtml::detail {
 
     void container::draw_list_marker(const ::litehtml::uint_ptr hdc, const ::litehtml::list_marker &marker, const ::litehtml::clipping *clip) {
         auto &canvas = canvas_of(hdc);
-        clip_chain clipped{canvas, clip};
+        clip_chain clipped{canvas, clip, outer_clip()};
         const rect box = rect_of(marker.pos);
         if (marker.image_id) {
             if (const auto *found = find(*marker.image_id)) {
@@ -635,7 +640,7 @@ namespace sc::litehtml::detail {
                                     const ::litehtml::clipping *clip) {
         if (colour.alpha == 0) return;
         auto &canvas = canvas_of(hdc);
-        clip_chain clipped{canvas, clip};
+        clip_chain clipped{canvas, clip, outer_clip()};
         const radii corners = radii_of(layer.border_radius);
         const rect visible = visible_of(layer);
         if (!rounded(corners) || inside(rect_of(layer.border_box), visible)) {
@@ -650,7 +655,7 @@ namespace sc::litehtml::detail {
                                          const ::litehtml::background_layer::linear_gradient &gradient, const ::litehtml::clipping *clip) {
         if (gradient.color_points.empty()) return;
         auto &canvas = canvas_of(hdc);
-        clip_chain clipped{canvas, clip};
+        clip_chain clipped{canvas, clip, outer_clip()};
         const radii corners = radii_of(layer.border_radius);
         const rect visible = visible_of(layer);
         clip_scope shape_clip{canvas, rounded(corners) ? box_path(rect_of(layer.border_box), corners) : path{}};
@@ -682,7 +687,7 @@ namespace sc::litehtml::detail {
                                          const ::litehtml::background_layer::radial_gradient &gradient, const ::litehtml::clipping *clip) {
         if (gradient.color_points.empty()) return;
         auto &canvas = canvas_of(hdc);
-        clip_chain clipped{canvas, clip};
+        clip_chain clipped{canvas, clip, outer_clip()};
         const radii corners = radii_of(layer.border_radius);
         const rect visible = visible_of(layer);
         clip_scope shape_clip{canvas, rounded(corners) ? box_path(rect_of(layer.border_box), corners) : path{}};
@@ -766,12 +771,40 @@ namespace sc::litehtml::detail {
         }
     }
 
+    void container::push_transform(const ::litehtml::uint_ptr, const ::litehtml::transform_matrix &matrix, const ::litehtml::clipping *outer) {
+        turned_.push_back({sc::transform{matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f}, outer,
+                           std::make_shared<sc::graphics::drawing>()});
+    }
+
+    void container::pop_transform(const ::litehtml::uint_ptr hdc) {
+        if (turned_.empty()) return;
+        auto layer = std::move(turned_.back());
+        turned_.pop_back();
+        auto &picture = *layer.picture;
+        const auto &m = layer.placement;
+        // Flattened to nothing (scale(0)): it isn't seen.
+        if (picture.empty() || std::abs(m.a() * m.d() - m.b() * m.c()) < 1e-12) return;
+        // Its items moved to sit inside a page of their own, with room around for what bounds()
+        // may not hold (glyphs' overhang): a form is cut to its page.
+        const rect area = picture.bounds();
+        const double room = 0.25 * std::max(area.width(), area.height()) + 20;
+        picture.apply(sc::transform::translate(room - area.left(), room - area.top()));
+        picture.page({area.width() + 2 * room, area.height() + 2 * room});
+        auto &below = canvas_of(hdc);
+        clip_chain clipped{below, layer.outer, outer_clip()};
+        // Drawn as an inset: a canvas places a shared drawing through any transform.
+        sc::graphics::drawing placed;
+        placed.add(std::shared_ptr<const sc::graphics::drawing>{layer.picture},
+                   sc::transform::translate(area.left() - room, area.top() - room).then(layer.placement));
+        below.draw(placed);
+    }
+
     void container::draw_borders(const ::litehtml::uint_ptr hdc, const ::litehtml::borders &borders, const ::litehtml::position &draw_pos, bool,
                                  const ::litehtml::clipping *clip) {
         const std::array<const ::litehtml::border *, 4> sides{&borders.left, &borders.top, &borders.right, &borders.bottom};
         if (std::ranges::none_of(sides, [](const auto *side) { return shows(*side); })) return;
         auto &canvas = canvas_of(hdc);
-        clip_chain clipped{canvas, clip};
+        clip_chain clipped{canvas, clip, outer_clip()};
         const rect box = rect_of(draw_pos);
         const radii corners = radii_of(borders.radius);
         std::array<double, 4> widths{};
@@ -827,7 +860,7 @@ namespace sc::litehtml::detail {
     void container::draw_combobox_marker(const ::litehtml::uint_ptr hdc, const ::litehtml::position &pos, const ::litehtml::web_color &colour,
                                          const ::litehtml::clipping *clip) {
         auto &canvas = canvas_of(hdc);
-        clip_chain clipped{canvas, clip};
+        clip_chain clipped{canvas, clip, outer_clip()};
         const rect box = rect_of(pos);
         const double half = std::min(box.width(), box.height()) / 4;
         if (half <= 0) return;
@@ -840,7 +873,7 @@ namespace sc::litehtml::detail {
     void container::draw_checkbox_marker(const ::litehtml::uint_ptr hdc, const ::litehtml::position &pos, const ::litehtml::web_color &colour,
                                          const ::litehtml::clipping *clip) {
         auto &canvas = canvas_of(hdc);
-        clip_chain clipped{canvas, clip};
+        clip_chain clipped{canvas, clip, outer_clip()};
         const rect box = rect_of(pos);
         const double side = std::min(box.width(), box.height());
         if (side <= 0) return;

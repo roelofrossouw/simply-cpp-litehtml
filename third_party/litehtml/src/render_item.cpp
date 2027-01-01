@@ -5,6 +5,7 @@
 #include "perf.h"
 #include "types.h"
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <typeinfo>
@@ -52,7 +53,13 @@ namespace
         const bool                    masked    = !mask.is_empty() && el->creates_stacking_context();
         const litehtml::mix_blend_mode blend     = el->src_el()->css().get_mix_blend_mode();
         const bool blended = blend != litehtml::mix_blend_mode_normal && el->creates_stacking_context();
+        // sc-litehtml: a transform other than translations, around all of it.
+        const bool turned = el->has_transform() && !el->src_el()->css().transform_is_translation();
 
+        if(turned)
+        {
+            container->push_transform(hdc, el->paint_transform(x, y), draw_clipping);
+        }
         if(blended)
         {
             container->push_blend(hdc, blend);
@@ -84,6 +91,10 @@ namespace
         if(blended)
         {
             container->pop_blend(hdc);
+        }
+        if(turned)
+        {
+            container->pop_transform(hdc);
         }
     }
 } // namespace
@@ -823,6 +834,61 @@ void litehtml::render_item::render_positioned(render_type rt)
     render_positioned_children(*this, shared_from_this(), view_port, rt);
 }
 
+litehtml::transform_matrix litehtml::render_item::paint_transform(pixel_t x, pixel_t y) const
+{
+    // The border box, where it's drawn: percentages and transform-origin go by it.
+    const double left   = double(x + m_pos.x - m_padding.left - m_borders.left);
+    const double top    = double(y + m_pos.y - m_padding.top - m_borders.top);
+    const double width  = double(m_pos.width + m_padding.left + m_padding.right + m_borders.left + m_borders.right);
+    const double height = double(m_pos.height + m_padding.top + m_padding.bottom + m_borders.top + m_borders.bottom);
+    const pixel_t box_width  = float(width), box_height = float(height);
+    const auto&  origin = css().get_transform_origin();
+    const double ox     = left + double(origin[0].calc_percent(box_width));
+    const double oy     = top + double(origin[1].calc_percent(box_height));
+    constexpr double pi = 3.14159265358979323846;
+    const auto radians  = [&](const css_length& degrees) { return double(degrees.val()) * pi / 180; };
+
+    transform_matrix out{1, 0, 0, 1, ox, oy};
+    const auto& functions = css().get_transform();
+    for(size_t i = 0; i < functions.size();)
+    {
+        const auto function = static_cast<transform_function>(static_cast<int>(functions[i].val()));
+        const auto arg      = [&](size_t n) { return i + 1 + n < functions.size() ? functions[i + 1 + n] : css_length(0); };
+        switch(function)
+        {
+        case transform_translate:
+            out = out.after({1, 0, 0, 1, double(arg(0).calc_percent(box_width)),
+                             double(arg(1).calc_percent(box_height))});
+            i += 3;
+            break;
+        case transform_scale:
+            out = out.after({double(arg(0).val()), 0, 0, double(arg(1).val()), 0, 0});
+            i += 3;
+            break;
+        case transform_rotate:
+            {
+                const double turn = radians(arg(0));
+                out = out.after({std::cos(turn), std::sin(turn), -std::sin(turn), std::cos(turn), 0, 0});
+                i += 2;
+            }
+            break;
+        case transform_skew:
+            out = out.after({1, std::tan(radians(arg(1))), std::tan(radians(arg(0))), 1, 0, 0});
+            i += 3;
+            break;
+        case transform_fn_matrix:
+            out = out.after({double(arg(0).val()), double(arg(1).val()), double(arg(2).val()), double(arg(3).val()),
+                             double(arg(4).val()), double(arg(5).val())});
+            i += 7;
+            break;
+        default:
+            i = functions.size();
+            break;
+        }
+    }
+    return out.after({1, 0, 0, 1, -ox, -oy});
+}
+
 bool litehtml::render_item::has_transform() const
 {
     return !css().get_transform().empty() &&
@@ -873,13 +939,13 @@ void litehtml::render_item::reset_translations()
 
 void litehtml::render_item::apply_translation()
 {
-    if(has_transform())
+    if(has_transform() && css().transform_is_translation())
     {
         const auto& translations = css().get_transform();
-        for(size_t i = 0; i < translations.size(); i += 2)
+        for(size_t i = 0; i + 2 < translations.size(); i += 3)
         {
-            m_translation.width  += translations[i].calc_percent(content_width());
-            m_translation.height += translations[i + 1].calc_percent(content_height());
+            m_translation.width  += translations[i + 1].calc_percent(content_width());
+            m_translation.height += translations[i + 2].calc_percent(content_height());
         }
         m_pos.x += m_translation.width;
         m_pos.y += m_translation.height;
